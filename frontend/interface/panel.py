@@ -25,9 +25,15 @@ class CITYDB_PT_main_panel(bpy.types.Panel):
 
         layout.separator()
 
-        # Fetch
-        layout.label(text="3 · Fetch")
-        layout.operator("citydb.fetch_geometry", text="Fetch Geometry")
+        # Fetch (GET)
+        layout.label(text="3 · Fetch") #renders the button
+        layout.operator("citydb.fetch_geometry", text="Fetch Geometry") #citydb.fetch_geometry is the bl_idname. So blender triggers button action
+
+        layout.separator()
+
+        # Push (POST)
+        layout.label(text="Post")
+        layout.operator("citydb.push_geometry", text="Push Geometry")
 
         layout.separator()
 

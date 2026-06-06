@@ -1,9 +1,13 @@
 from pydantic import BaseModel
 from typing import Any
 
-class Feature(BaseModel):
+# In here we declare JSON-FG attributes
+
+class Feature (BaseModel):
     type: str = "Feature"
-    id: str
+    featureType: str
+    coordRefSys: str
+    place: dict [str,Any] | None = None #this parts holds the actual geometry
     geometry: dict[str, Any]
     properties: dict[str, Any]
 

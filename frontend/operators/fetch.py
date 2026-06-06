@@ -3,7 +3,7 @@ from ..utils import api_client
 
 
 class CITYDB_OT_connect(bpy.types.Operator):
-    bl_idname = "citydb.connect"
+    bl_idname = "citydb.connect" #blender is linking 
     bl_label = "Connect"
 
     def execute(self, context):

@@ -13,6 +13,7 @@ def register():
     bpy.types.Scene.citydb = bpy.props.PointerProperty(type=CityDBProperties)
 
 
+
 def unregister():
     del bpy.types.Scene.citydb
     bpy.utils.unregister_class(CityDBProperties)

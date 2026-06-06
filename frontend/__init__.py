@@ -8,7 +8,7 @@ bl_info = {
 
 from . import properties
 from .operators import fetch, push
-from .ui import panel
+from .interface import panel
 
 
 def register():
