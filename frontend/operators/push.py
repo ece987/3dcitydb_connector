@@ -1,3 +1,6 @@
+### POST the changes on the called feature.
+### This file is reponsible for CREATE(PATCH), REPLACE(PATCH), UPDATE(PUT), DELETE(DELETE)
+
 import bpy
 
 

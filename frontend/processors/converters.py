@@ -1,8 +1,6 @@
-# We define the logic of geometry converter WKT <-> GeoJSON (serialization)
-# First I'll start with the safest way JSON as encoding.
-# Once we succeed, I will shoot my shot with JSON FG
+### We define the logic of geometry converter WKT <-> GeoJSON (serialization)
 
-# services/geometry.py
+
 """
 Converts PostGIS GeoJSON output (PolyhedralSurface → GeometryCollection of Polygons)
 into a clean, Blender-ready vertex/face structure.

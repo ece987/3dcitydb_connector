@@ -1,7 +1,7 @@
 import json
 from app.database.queries import fetch_features
 from blender_extension.backend.app.operators.converters import geojson_to_mesh_data
-from app.encodings.feature import Feature, FeatureCollection
+from app.endpoints.feature import Feature, FeatureCollection
 from.encodings.feature import Feature
 
 ###====== FOR ITEMS ======###
