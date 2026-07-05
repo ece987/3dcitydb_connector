@@ -3,18 +3,31 @@
 import urllib.request
 import json
 
+### WRAPPER FUNCTIONS
 
+# Get
 def get(url, timeout=10):
     with urllib.request.urlopen(url, timeout=timeout) as response:
         return json.loads(response.read())
 
+def check_connection(server_url):
+    get(server_url, timeout=5)
 
+# Fetching all features in a collection
 def fetch_items(server_url, collection_id, bbox=None):
     url = f"{server_url}/collections/{collection_id}/items"
     if bbox:
         url += f"?bbox={bbox}"
     return get(url)
 
+# Fetching a single feature by ID
+def fetch_item(server_url, collection_id, feature_id):
+    url = f"{server_url}/collections/{collection_id}/items/{feature_id}"
+    return get(url)
 
-def check_connection(server_url):
-    get(server_url, timeout=5)
+# We use the same get fucntion here but define a new URL path
+def fetch_envelope(server_url, collection_id, bbox=None):
+    url = f"{server_url}/collections/{collection_id}/envelope"
+    if bbox:
+        url += f"?bbox={bbox}"
+    return get(url)

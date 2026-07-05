@@ -6,7 +6,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import uvicorn
 from fastapi import FastAPI
-from app.routers import collections, items, conformance
+from app.endpoints import collections, items, conformance
 from app.config import settings
 
 app = FastAPI(title="3DCityDB OGC API")

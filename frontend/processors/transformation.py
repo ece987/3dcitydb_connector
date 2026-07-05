@@ -1,49 +1,40 @@
 ### Coordinate Transformations ###
 # In here I will be using pyproj and affine transformation
 
-
-from pyproj import Transformer
-import numpy as np
-
+# from pyproj import Transformer
+# from frontend.utils.api_client import fetch_items
+# import numpy as np
+# import bpy
 
 ### LOCAL TO REAL WORLD ###
 # Describing the local coordinate system (Blender)
 
-class matrices:
-    def coord_trans(self, R11:float, R12:float, R13:float, 
-                    R21:float, R22:float, R23:float, 
-                    R31:float, R32:float, R33:float, 
-                    Tx:float, Ty:float, Tz:float):
-        
-    ### TRANSLATION MATRIX (Based on Affine Transformation)
-    # R's storing Rotational changes (yaw,pitch,row) T stores Linear changes (X.Y.Z axis)
-    
-    trans_mat = [[R11,R12,R13,Tx], 
-                [R21,R22,R23,Ty],
-                [R31,R32,R33,Tz],
-                [0,0,0,1]]
+# class matrices:
+#     def coord_trans(self, R11:float, R12:float, R13:float,
+#                     R21:float, R22:float, R23:float,
+#                     R31:float, R32:float, R33:float,
+#                     Tx:float, Ty:float, Tz:float):
 
-    # 2. Get the actual active object first
-    obj = bpy.context.active_object
+#         obj = bpy.context.active_object
+#         mesh = obj.data
 
-        # Storing lists to hold the coordinate outputs
-    coordinates_local = []
-    coordinates_real = []
+#         results = []
+#         for vertex in mesh.vertices:
+#             local_coord = obj.matrix_world @ vertex.co
 
+#             # object coordinates coming from blender but in the homogeneous format
+#             homogeneous = np.array([local_coord.x, local_coord.y, local_coord.z, 1.0])
 
-    # Getting the mesh object from selected object (rom the scene)
-    if obj and obj.type == 'MESH':
-        mesh = obj.data
+#             a = trans_mat
+#             b = homogeneous
 
+#             world_coord = np.dot(a,b)
 
-    # applying local to real transformation
-    mesh.trans_mat = coordinates_real
+#         return results
 
-    # Storing the previous coordinates as an attribute
-    coordinates_local = []
+#         ### FOR READ SCENARIO (RETRIEVE)
+#         ### Place the BBox at origin
+#         ### Get envelope values
 
-    # Storing the previous coordinates as an attribute
-    coordinates_real = []
-
-    ### LOCAL TO REAL WORLD ###
-    # Describing the local coordinate system (Blender)
+# response = fetch_items(server_url, collection_id, bbox)
+# bbox_values = response[0]["x_min"]

@@ -1,62 +1,53 @@
-from pydantic import BaseModel
-from typing import Any
 
 COLLECTIONS = {
-    Buildings = {
-        "Name" = "Buildings" 
-        "objectclass_id" = 901
-        "Description" = "Watertight solid geometries" },
+    "buildings":
+        {"name" : "Buildings", 
+        "objectclass_id" : 901,
+        "description" : "Watertight solid geometries"},
 
-    BuildingParts = {
-        "Name" = "Building Parts"
-        "objectclass_id" = 901        
-        "Description" =  "Parts of the Buildings" }
-    
-    Road = {
-        "Name" = "Road"
-        "objectclass_id" = 901
-        "Description" = "Roads"
-    }
+    "buildingparts":
+        {"name" : "Building Parts",
+        "objectclass_id" : 902,        
+        "description" :  "Parts of the Buildings"},
 
-    Tunnel = {
-        "Name" = "Tunnel"
-        "objectclass_id" = 901
-        "Description" = "Roads"
-    }
+    "roads":
+        {"name" : "Road",
+        "objectclass_id" : 1400,
+        "description" : "Roads"},
 
-    WaterBody = {
-        "Name" = "WaterBody"
-        "objectclass_id" = 901
-        "Description" = "Roads"
-    }
+    "tunnels":
+        {"name" : "Tunnel",
+        "objectclass_id" : 85,
+        "description" : "Tunnels"},
 
-    Bridge = {
-        "Name" = "Bridge"
-        "objectclass_id" = 901
-        "Description" = "Roads"
-        }
+    "waterbody":
+        {"name" : "WaterBody",
+        "objectclass_id" : 9,
+        "description" : "Water Bodies such as rivers and lakes"},
 
-    BridgePart = {
-        "Name" = "BridgePart"
-        "objectclass_id" = 901
-        "Description" = "Roads"
-        }
+    "bridge":
+        {"name" : "Bridge",
+        "objectclass_id" : 64,
+        "description" : "Bridges"},
 
-    CityFurniture = {
-        "Name" = "CityFurniture"
-        "objectclass_id" = 1600
-        "Description" = "Roads"
-        }
+    "bridgepart":
+       {"name" : "BridgePart",
+        "objectclass_id" : 65,
+        "description" : "Bridge parts such as its components"},
 
-    SolitaryVegetationObject = {
-        "Name" = "SolitaryVegetationObject"
-        "objectclass_id" = 901
-        "Description" = "Roads"
+    "cityfurniture": 
+        {"name" : "CityFurniture",
+        "objectclass_id" : 21,
+        "description" : "City objects such as street light, banks, trashbins etc."},
+
+    "solitaryvegetationobjects":
+        {"name" : "SolitaryVegetationObject",
+        "objectclass_id" : 7,
+        "description" : "Vegetation objects such as trees and bushes"},
+
+    "plantcover":
+        {"name" : "PlantCover",
+        "objectclass_id" : 8,
+        "description" : "Collection of indiviudal vegetation components"
         }   
-
-    PlantCover = {
-        "Name" = "PlantCover"
-        "objectclass_id" = 1302
-        "Description" = "Roads"
-        }   
-    }
+}

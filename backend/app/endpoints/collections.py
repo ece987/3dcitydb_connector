@@ -2,8 +2,9 @@ from fastapi import APIRouter
 from app.config import settings
 
 router = APIRouter()
-Collections
-# GET METHODS ->
+
+#### GET (READ) ####
+
 @router.get("/collections")
 async def list_collections():
     return {
@@ -21,10 +22,3 @@ async def get_collection(collection_id: str):
         "title": "LoD1 Buildings",
         "links": []
     }
-
-#POST METHODS ->
-@router.post("/collections")
-async def post_collections():
-    return {
-        json.status(200)
-    } 

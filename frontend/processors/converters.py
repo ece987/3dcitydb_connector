@@ -1,55 +1,52 @@
-### We define the logic of geometry converter WKT <-> GeoJSON (serialization)
-
-
-"""
-Converts PostGIS GeoJSON output (PolyhedralSurface → GeometryCollection of Polygons)
-into a clean, Blender-ready vertex/face structure.
-
-CRS: EPSG:25832 (UTM zone 32N) — coordinates in meters.
-The origin offset is computed per feature so Blender receives
-manageable floats rather than full UTM easting/northing values.
-"""
+### We define the logic of geometry converter FG-JSON <-> MESH DATA (serialization)
 
 from typing import Any
 
+def fgjson_to_mesh(fgjson_geometry: dict[str, Any]) -> dict[str, Any]:
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
-
-def geojson_to_mesh_data(geojson_geometry: dict[str, Any]) -> dict[str, Any]:
-    """
-    Entry point. Takes a GeoJSON geometry dict (as returned by ST_AsGeoJSON)
-    and returns a dict ready to serialize and send to Blender:
-
-    {
-        "vertices": [[x, y, z], ...],   # local coords, origin subtracted
-        "faces":    [[i, i, i, i], ...], # vertex index lists per face
-        "origin":   [x, y, z]           # UTM origin that was subtracted
-    }
-    """
-    geom_type = geojson_geometry.get("type")
+    geom_type = fgjson_geometry.get("type")
 
     if geom_type == "GeometryCollection":
         # PolyhedralSurface comes through as GeometryCollection of Polygons
         polygons = [
             g["coordinates"][0]  # outer ring only
-            for g in geojson_geometry["geometries"]
+            for g in fgjson_geometry["geometries"]
             if g["type"] == "Polygon"
         ]
 
     elif geom_type == "MultiPolygon":
-        polygons = [poly[0] for poly in geojson_geometry["coordinates"]]
+        polygons = [poly[0] for poly in fgjson_geometry["coordinates"]]
 
     elif geom_type == "Polygon":
-        polygons = [geojson_geometry["coordinates"][0]]
+        polygons = [fgjson_geometry["coordinates"][0]]
 
     else:
         raise ValueError(f"Unsupported geometry type: {geom_type}")
 
     return _build_mesh_data(polygons)
 
+def mesh_to_fgjson(mesh_data: dict, crs: str = "https://www.opengis.net/def/crs/EPSG/0/25832") -> dict:
+    vertices = mesh_data["vertices"]
+    faces = mesh_data["faces"]
+    origin = mesh_data["origin"]
 
+    polygons = []
+    for face in faces:
+        # add origin back to each vertex (reverse the origin subtraction)
+        ring = [
+            [vertices[i][0] + origin[0],
+             vertices[i][1] + origin[1],
+             vertices[i][2] + origin[2]]
+            for i in face
+        ]
+        ring.append(ring[0])  # close the ring (GeoJSON convention)
+        polygons.append([ring])
+
+    return {
+        "type": "MultiPolygon",
+        "coordinates": polygons,
+        "coordRefSys": crs
+    }
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -107,4 +104,4 @@ def _compute_origin(rings: list[list[tuple[float, float, float]]]) -> tuple[floa
     if not rings or not rings[0]:
         return (0.0, 0.0, 0.0)
     first = rings[0][0]
-    return (first[0], first[1], 0.0)  # keep Z absolute (ground = 0)
+    return (first[0], first[1], first[2])

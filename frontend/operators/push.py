@@ -2,6 +2,7 @@
 ### This file is reponsible for CREATE(PATCH), REPLACE(PATCH), UPDATE(PUT), DELETE(DELETE)
 
 import bpy
+from ..processors.converters import mesh_to_fgjson
 
 
 class CITYDB_OT_push_changes(bpy.types.Operator):
@@ -18,42 +19,27 @@ class CITYDB_OT_add_feature(bpy.types.Operator):
     bl_label = "Add New Feature"
 
     def execute(self, context):
-        self.report({"INFO"}, "Add feature not yet implemented on the backend")
+
+        obj = bpy.context.active_object 
+        mesh = obj.data
+        fgjson = mesh_to_fgjson(mesh)
+        api_client.post(server_url, fgjson)
+
         return {"FINISHED"}
 
-
-# Replace a Feature (REPLACE)
-class CITYDB_OT_replace_feature(bpy.types.Operator):
-    bl_idname = "citydb.replace_feature"
-    bl_label = "Replace Feature"
-
-    def execute(self,context):
-        #I will implement 
-
-
-# Update a Feature (UPDATE)
-class CITYDB_OT_update_feature(bpy.types.Operator):
-    bl_idname = "citydb.update_feature"
-    bl_label = "Update Feature"
-
-    def execute(self, context):
-        self.report({"INFO"}, "Delete feature not yet implemented on the backend")
-        return {"FINISHED"}
-
-# Delete a Feature (UPDATE)
 class CITYDB_OT_delete_feature(bpy.types.Operator):
     bl_idname = "citydb.delete_feature"
     bl_label = "Delete Feature"
 
     def execute(self, context):
-        self.report({"INFO"}, "Delete feature not yet implemented on the backend")
+        self.report({"INFO"}, "Delete not yet implemented")
         return {"FINISHED"}
+
 
 def register():
     bpy.utils.register_class(CITYDB_OT_push_changes)
     bpy.utils.register_class(CITYDB_OT_add_feature)
     bpy.utils.register_class(CITYDB_OT_delete_feature)
-
 
 def unregister():
     bpy.utils.unregister_class(CITYDB_OT_delete_feature)

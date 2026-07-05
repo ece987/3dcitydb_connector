@@ -1,5 +1,6 @@
 import bpy
 from ..utils import api_client
+from ..processors.converters import fgjson_to_mesh
 
 
 class CITYDB_OT_connect(bpy.types.Operator):
@@ -24,23 +25,30 @@ class CITYDB_OT_fetch_geometry(bpy.types.Operator):
 
     def execute(self, context):
         props = context.scene.citydb
+        feature_id = props.feature_id.strip()
+
         try:
-            data = api_client.fetch_items(props.server_url, props.collection_id)
+            if feature_id:
+                raw = api_client.fetch_item(props.server_url, props.collection_id, feature_id)
+                features = [raw] if raw else []
+            else:
+                data = api_client.fetch_items(props.server_url, props.collection_id)
+                features = data.get("features", [])
         except Exception as e:
             self.report({"ERROR"}, f"Fetch failed: {e}")
             return {"CANCELLED"}
 
-        features = data.get("features", [])
         if not features:
             self.report({"WARNING"}, "No features returned")
             return {"FINISHED"}
 
         for feature in features:
-            mesh_data = feature.get("properties", {}).get("mesh")
-            if not mesh_data:
+            geometry = feature.get("place") or feature.get("geometry")
+            if not geometry:
                 continue
 
-            fid = feature.get("id", "building")
+            mesh_data = fgjson_to_mesh(geometry)
+            fid = feature.get("properties", {}).get("gmlid", "building")
             vertices = [tuple(v) for v in mesh_data["vertices"]]
             faces = [tuple(f) for f in mesh_data["faces"]]
 
@@ -49,9 +57,11 @@ class CITYDB_OT_fetch_geometry(bpy.types.Operator):
             mesh.update()
 
             obj = bpy.data.objects.new(fid, mesh)
+            obj.location = (0, 0, 0)
             context.collection.objects.link(obj)
 
-        self.report({"INFO"}, f"Imported {len(features)} buildings")
+        label = feature_id if feature_id else f"{len(features)} buildings"
+        self.report({"INFO"}, f"Imported {label}")
         return {"FINISHED"}
 
 
