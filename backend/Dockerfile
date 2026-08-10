@@ -1,5 +1,8 @@
 FROM python:3.12-slim
 
+LABEL maintainer="ece.atesoglu@tum.de"
+LABEL composition=citydb-backend
+
 WORKDIR /app
 
 COPY requirements.txt .
