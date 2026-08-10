@@ -47,8 +47,23 @@ class CITYDB_OT_fetch_geometry(bpy.types.Operator):
             if not geometry:
                 continue
 
+            meta = feature.get("feature", {})
+            props.objectclass_id = str(meta.get("objectclass_id", ""))
+            props.envelope = meta.get("envelope") or (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            props.last_modification_date = meta.get("last_modification_date") or ""
+            props.updating_person = meta.get("updating_person") or ""
+            props.reason_for_update = meta.get("reason_for_update") or ""
+            props.creation_date = meta.get("creation_date") or ""
+            props.termination_date = meta.get("termination_date") or ""
+
+            props.properties.clear()
+            for item in feature.get("properties", []):
+                entry = props.properties.add()
+                entry.key = item["name"]
+                entry.value = str(item["value"])
+
             mesh_data = fgjson_to_mesh(geometry)
-            fid = feature.get("properties", {}).get("gmlid", "building")
+            fid = feature.get("id", "building")
             vertices = [tuple(v) for v in mesh_data["vertices"]]
             faces = [tuple(f) for f in mesh_data["faces"]]
 

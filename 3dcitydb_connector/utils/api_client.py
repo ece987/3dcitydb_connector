@@ -31,3 +31,18 @@ def fetch_envelope(server_url, collection_id, bbox=None):
     if bbox:
         url += f"?bbox={bbox}"
     return get(url)
+
+### POST
+def post(url, payload, timeout=10):
+    data = json.dumps(payload).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "Python-urllib/3.x",
+    }
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read())
+
+def create_item(server_url, collection_id, feature_id, feature_data):
+    url = f"{server_url}/collections/{collection_id}/items/{feature_id}"
+    return post(url, feature_data)

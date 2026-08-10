@@ -2,11 +2,61 @@
 
 from typing import Any
 
+def _collect_polyhedron_rings(node: dict) -> list:
+    children = node.get("children")
+    if children:
+        rings = []
+        for child in children:
+            rings.extend(_collect_polyhedron_rings(child))
+        return rings
+    coordinates = node.get("coordinates")
+    if coordinates:
+        return [coordinates[0]]  # outer ring only
+    return []
+
+def mesh_to_place(mesh_data: dict, feature_id: str, crs: str = "https://www.opengis.net/def/crs/EPSG/0/2056") -> dict:
+
+    vertices = mesh_data["vertices"]
+    faces = mesh_data["faces"]
+    origin = mesh_data["origin"]
+
+    leaves = []
+    for i, face in enumerate(faces):
+        # add origin back to each vertex (reverse the origin subtraction)
+        ring = [
+            [vertices[j][0] + origin[0],
+             vertices[j][1] + origin[1],
+             vertices[j][2] + origin[2]]
+            for j in face
+        ]
+        ring.append(ring[0])  # close the ring (GeoJSON convention)
+
+        objectid = f"{feature_id}_{i}"
+        leaves.append({"type": 5, "objectid": objectid, "geometryIndex": i, "coordinates": [ring]})
+
+    return {
+        "type": "Polyhedron",
+        "geometries": [
+            {"type": 9, "children": [
+                {"type": 6, "children": leaves}
+            ]}
+        ],
+        "coordRefSys": crs
+    }
+    
+
+
 def fgjson_to_mesh(fgjson_geometry: dict[str, Any]) -> dict[str, Any]:
 
     geom_type = fgjson_geometry.get("type")
 
-    if geom_type == "GeometryCollection":
+    if geom_type == "Polyhedron":
+        # place.geometries is a recursive tree (type/children/coordinates), not flat GeoJSON
+        polygons = []
+        for geom_node in fgjson_geometry.get("geometries", []):
+            polygons.extend(_collect_polyhedron_rings(geom_node))
+
+    elif geom_type == "GeometryCollection":
         # PolyhedralSurface comes through as GeometryCollection of Polygons
         polygons = [
             g["coordinates"][0]  # outer ring only
@@ -25,7 +75,7 @@ def fgjson_to_mesh(fgjson_geometry: dict[str, Any]) -> dict[str, Any]:
 
     return _build_mesh_data(polygons)
 
-def mesh_to_fgjson(mesh_data: dict, crs: str = "https://www.opengis.net/def/crs/EPSG/0/25832") -> dict:
+def mesh_to_fgjson(mesh_data: dict, crs: str = "https://www.opengis.net/def/crs/EPSG/0/2056") -> dict:
     vertices = mesh_data["vertices"]
     faces = mesh_data["faces"]
     origin = mesh_data["origin"]
@@ -43,10 +93,12 @@ def mesh_to_fgjson(mesh_data: dict, crs: str = "https://www.opengis.net/def/crs/
         polygons.append([ring])
 
     return {
-        "type": "MultiPolygon",
+        "type": "MultiPolygon", # based o fgjson this should be Polyhedral or Multipolygon
         "coordinates": polygons,
         "coordRefSys": crs
     }
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------

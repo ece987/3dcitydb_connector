@@ -17,18 +17,35 @@ To be able to use this extenstion, the Blender software must be installed and op
 3. After a succesfull installation, press Ctrl+N to see the application panel. If you don't see it, please re-start Blender.
 
 ## RUN THE BACKEND (DOCKER)
-1. In `backend/`, create a `.env` file with your database connection string:
+**Prerequisites:** a 3DCityDB (PostgreSQL) instance must already be running and reachable — the backend image only contains the API, not the database itself.
+
+1. Create a `.env` file with your database connection string:
     ```
     db_url=postgresql://user:pass@host:5432/citydb
     ```
     Note: if your citydb runs on your own machine (not in Docker), use `host.docker.internal` instead of `localhost`.
+
+### Option A: Build from source
 2. Build and run the container:
     ```
     cd backend
     docker build -t citydb-backend .
     docker run --env-file .env -p 8000:8000 citydb-backend
     ```
-3. The API is now available at `http://localhost:8000`.
+
+### Option B: Pull the pre-built image
+The image is hosted privately on GitHub Container Registry. If you've been granted access:
+2. Log in with a GitHub Personal Access Token (`read:packages` scope):
+    ```
+    docker login ghcr.io -u <your-github-username>
+    ```
+3. Pull and run:
+    ```
+    docker pull ghcr.io/ece987/3dcitydb-backend:latest
+    docker run --env-file .env -p 8000:8000 ghcr.io/ece987/3dcitydb-backend:latest
+    ```
+
+Either way, the API is now available at `http://localhost:8000`.
 
 ## HOW TO USE
 There are 2 ways to run this application:
