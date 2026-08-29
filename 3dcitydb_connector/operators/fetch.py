@@ -57,10 +57,10 @@ class CITYDB_OT_fetch_geometry(bpy.types.Operator):
             props.termination_date = meta.get("termination_date") or ""
 
             props.properties.clear()
-            for item in feature.get("properties", []):
+            for name, value in feature.get("properties", {}).items():
                 entry = props.properties.add()
-                entry.key = item["name"]
-                entry.value = str(item["value"])
+                entry.key = name
+                entry.value = str(value)
 
             mesh_data = fgjson_to_mesh(geometry)
             fid = feature.get("id", "building")

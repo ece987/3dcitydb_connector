@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
-from app.operators.crud import create_feature
+from app.operators.crud import create_feature, replace_feature
 from app.operators.read import get_feature, get_collection
 from app.models.feature import Feature
 
@@ -45,3 +45,14 @@ async def post_item(
     response : Response,
     ):
     return await create_feature(collection_id, feature)
+
+### REPLACE (PUT) ####
+@router.put("/collections/{collection_id}/items/{feature_id}")
+async def replace_item(
+    collection_id:str,
+    feature_id:str,
+    feature: Feature,
+    request: Request,
+    response: Response,
+    ):
+    return await replace_feature(collection_id, feature, feature_id)

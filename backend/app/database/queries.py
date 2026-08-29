@@ -1,8 +1,9 @@
 import json
-from datetime import datetime
+import re
+from datetime import date, datetime
 from app.database.connection import get_pool
 from app.models.collection import COLLECTIONS
-from app.models.feature import PropertyItem
+from typing import Any
 
 ### GET ####
 ### Calling items in the Blender scene
@@ -236,7 +237,7 @@ async def fetch_item(collection_id:str, object_id: str):
 
 
 
-#### POST (Create) ####
+#### POST (CREATE) ####
 #### User creates a new geometry(feature) in Blender and post it to the database
 
 async def post_item(collection_id: str, objectid: str, geometry: dict, envelope: list[float] | None = None,
@@ -245,7 +246,7 @@ async def post_item(collection_id: str, objectid: str, geometry: dict, envelope:
     reason_for_update: str | None = None,
     creation_date: datetime | None = None,
     termination_date: datetime | None = None,
-    properties: list[PropertyItem] | None = None,
+    properties: dict[str, Any] | None = None,
     geometry_properties: list | None = None,
 ):
     pool = await get_pool()
@@ -296,7 +297,8 @@ async def post_item(collection_id: str, objectid: str, geometry: dict, envelope:
         async with conn.transaction():
             feature_row = await conn.fetchrow(
                 insert_feature,
-                objectclass_id, objectid,
+                objectclass_id, 
+                objectid,
                 None,  # identifier
                 None,  # identifier_codespace
                 *(envelope or [None] * 6),
@@ -312,4 +314,118 @@ async def post_item(collection_id: str, objectid: str, geometry: dict, envelope:
 )
 
     return {"message": "Feature added successfully"}
+
+#### PUT(REPLACE) ####
+#### User replaces an old feature with the new one
+
+async def put_item(collection_id: str, objectid: str, geometry: dict, envelope: list[float] | None = None,
+    last_modification_date: datetime | None = None,
+    updating_person: str | None = None,
+    reason_for_update: str | None = None,
+    creation_date: datetime | None = None,
+    termination_date: datetime | None = None,
+    properties: dict[str, Any] | None = None,
+    geometry_properties: list | None = None,
+):
+    pool = await get_pool()
+
+    collection = COLLECTIONS.get(collection_id)
+    if collection is None:
+        raise ValueError(f"Unknown collection: {collection_id}")
+
+    objectclass_id = collection["objectclass_id"]
+
+    ## helper function for property table
+    _URI_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+    # citydb.datatype ids: 1=Undefined 2=Boolean 3=Integer 4=Double 5=String 6=URI 7=Timestamp
+    def _property_columns(value):
+        # returns: val_string, val_int, val_double, val_timestamp, val_uri, val_array, datatype_id
+        if value is None:
+            return None, None, None, None, None, None, 1
+        if isinstance(value, bool):
+            return None, int(value), None, None, None, None, 2
+        if isinstance(value, int):
+            return None, value, None, None, None, None, 3
+        if isinstance(value, float):
+            return None, None, value, None, None, None, 4
+        if isinstance(value, (date, datetime)):
+            return None, None, None, value, None, None, 7
+        if isinstance(value, list):
+            return None, None, None, None, None, json.dumps(value), 1
+        if isinstance(value, str):
+            if _URI_RE.match(value):
+                return None, None, None, None, value, None, 6
+            try:
+                return None, None, None, datetime.fromisoformat(value), None, None, 7
+            except ValueError:
+                pass
+            return value, None, None, None, None, None, 5
+        return None, None, None, None, None, None, 1
+
+    replace_feature = f"""
+    UPDATE citydb.feature SET
+        objectclass_id = $1,
+        identifier = $2,
+        identifier_codespace = $3,
+        envelope = ST_3DMakeBox(ST_MakePoint($4, $5, $6), ST_MakePoint($7, $8, $9)),
+        last_modification_date = $10,
+        updating_person = $11,
+        reason_for_update = $12,
+        creation_date = $13,
+        termination_date = $14
+
+    WHERE objectid = $15
+    RETURNING id
+        """
+    replace_geometry = f"""
+        WITH deleted AS (
+        DELETE FROM citydb.geometry_data WHERE feature_id = $4
+        )
+        INSERT INTO citydb.geometry_data (geometry, implicit_geometry, geometry_properties, feature_id)
+        VALUES (ST_SetSRID(ST_GeomFromGeoJSON($1), 2056), $2, $3, $4)
+    """
+    delete_properties = f"""
+        DELETE FROM citydb.property
+        WHERE feature_id = $1
+    """
+
+    replace_properties = f"""
+        INSERT INTO citydb.property (name, val_string, val_int, val_double, val_timestamp, val_uri, val_array, datatype_id, feature_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    """
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+                feature_row = await conn.fetchrow (
+                    replace_feature,
+                    objectclass_id,
+                    None,  # identifier
+                    None,  # identifier_codespace
+                    *(envelope or [None] * 6),
+                    last_modification_date,
+                    updating_person,
+                    reason_for_update,
+                    creation_date,
+                    termination_date,
+                    objectid,  # for WHERE objectid = $15
+            )
+                if feature_row is None:
+                    raise ValueError(f"Feature not found: {objectid}")
+
+                await conn.execute(
+                    replace_geometry,
+                    str(geometry), 
+                    None, 
+                    json.dumps(geometry_properties) if geometry_properties else None, 
+                    feature_row["id"],)
+
+                await conn.execute(
+                    delete_properties, 
+                    feature_row["id"])
+                
+                rows = [(name, *_property_columns(value), feature_row["id"]) for name, value in (properties or {}).items()]
+                if rows:
+                    await conn.executemany(replace_properties, rows)         
+
 

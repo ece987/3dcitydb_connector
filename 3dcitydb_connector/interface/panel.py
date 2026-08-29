@@ -68,6 +68,7 @@ class CITYDB_PT_main_panel(bpy.types.Panel):
         # Actions
         layout.operator("citydb.push_changes", text="Push Changes")
         layout.operator("citydb.add_feature", text="Add New Feature")
+        layout.operator("citydb.replace_feature", text="Replace Feature")
         layout.operator("citydb.delete_feature", text="Delete Feature")
 
 

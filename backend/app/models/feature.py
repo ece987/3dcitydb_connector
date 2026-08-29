@@ -28,15 +28,16 @@ class GeometryNode(BaseModel):
 class Place(BaseModel):
     type: str  # JSON-FG geometry type, e.g. "Polyhedron"
     geometries: list[GeometryNode]
+    coordinates: list[list[list[list[list[float]]]]] | None = None  # shells > polygons > rings > points > [x,y,z]
 
 class PropertyItem(BaseModel):
     name: str
     value: Any
 
 class Topological(BaseModel):
-    type: str 
+    type: str
     objectid: str
-    link: str | None = None 
+    link: str | None = None
 
 class Feature(BaseModel):
     type: str = "Feature"
@@ -48,7 +49,8 @@ class Feature(BaseModel):
     feature: FeatureMetadata
     place: Place | None = None
     topological: list[Topological] = []
-    properties: list[PropertyItem] = []
+    properties: dict[str, Any] = {}
+    featureType: str
 
 class FeatureCollection(BaseModel):
     type: str = "FeatureCollection"

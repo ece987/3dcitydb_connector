@@ -1,7 +1,7 @@
 import json
 from app.database.queries import fetch_item, fetch_collection, fetch_collection_count
 from app.models.feature import Feature, FeatureCollection
-from app.processors.converter import geometry_to_wgs84, polygons_of, merge_geometry_tree
+from app.processors.converter import geometry_to_wgs84, polygons_of, merge_geometry_tree, _collect_polygon_coordinates
 from app.models.collection import COLLECTIONS
 
 ###====== FOR ITEMS ======###
@@ -16,6 +16,7 @@ CONFORMS_TO = [
     "http://www.opengis.net/spec/json-fg-1/1.0/conf/polyhedra",
 ]
 
+OBJECTCLASS_TO_NAME = {c["objectclass_id"]: c["name"] for c in COLLECTIONS.values()}
 
 ### I re-unite each geometry (WKT leaf) with its geometry_properties.
 def _build_place(geometry_rows: list) -> dict:
@@ -24,7 +25,12 @@ def _build_place(geometry_rows: list) -> dict:
     for geo_row in geometry_rows or []:
         rings = polygons_of(geo_row["geometry"])
         geometries.append(merge_geometry_tree(geo_row["properties"], rings))
-    return {"type": "Polyhedron", "geometries": geometries}
+
+    polygons = []
+    for geom in geometries:
+        polygons.extend(_collect_polygon_coordinates(geom))
+
+    return {"type": "Polyhedron", "geometries": geometries, "coordinates": [polygons]}
 
 ### Sub-features related via property.val_feature_id (depth 0 is the feature itself, skip it).
 ### link is left unset for now.
@@ -44,15 +50,21 @@ def _feature_from_row(row: dict) -> Feature:
     if isinstance(hierarchy, str):
         hierarchy = json.loads(hierarchy)
     properties = row["properties"] if isinstance(row["properties"], list) else json.loads(row["properties"])
+    properties = {p["name"]: p["value"] for p in properties}
+
+    envelope = row["envelope"]
+    if envelope and any(v is None for v in envelope):
+        envelope = None
 
     return Feature(
         id=row["gmlid"],
         conformsTo=CONFORMS_TO,
         coordRefSys="https://www.opengis.net/def/crs/EPSG/0/2056",
+        featureType=OBJECTCLASS_TO_NAME.get(row["objectclass_id"]),
         geometry=geometry_to_wgs84(geometry),
         feature={
             "objectid": row["gmlid"],
-            "envelope": row["envelope"],
+            "envelope": envelope,
             "objectclass_id": row["objectclass_id"],
             "last_modification_date": str(row["last_modification_date"]) if row["last_modification_date"] else None,
             "updating_person": row["updating_person"],
