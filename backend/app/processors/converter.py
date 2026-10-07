@@ -1,8 +1,12 @@
 ### Coverting the endcodings ###
 
+from functools import lru_cache
 from pyproj import Transformer
 
-_to_wgs84 = Transformer.from_crs("EPSG:2056", "EPSG:4326", always_xy=True)
+# one transformer per source CRS; building one is slow, so they're cached
+@lru_cache
+def _to_wgs84(srid: int) -> Transformer:
+    return Transformer.from_crs(f"EPSG:{srid}", "EPSG:4326", always_xy=True)
 
 def polygons_of(geometry: dict) -> list:
     
@@ -23,17 +27,18 @@ def merge_geometry_tree(properties: dict, rings: list) -> dict:
         merged["children"] = [merge_geometry_tree(child, rings) for child in properties["children"]]
     return merged
 
-def geometry_to_wgs84(geometry: dict) -> dict:
+def geometry_to_wgs84(geometry: dict, srid: int) -> dict:
+    transformer = _to_wgs84(srid)
     polygons = [
         [
-            [list(_to_wgs84.transform(pt[0], pt[1])) + list(pt[2:]) for pt in ring]
+            [list(transformer.transform(pt[0], pt[1])) + list(pt[2:]) for pt in ring]
             for ring in polygon
         ]
         for polygon in polygons_of(geometry)
     ]
     return {"type": "MultiPolygon", "coordinates": polygons}
 
-def geojson_to_fgjson(geometry: dict, crs: str = "http://www.opengis.net/def/crs/EPSG/0/2056") -> dict:
+def geojson_to_fgjson(geometry: dict, crs: str) -> dict:
     result = {"type": geometry["type"], "coordRefSys": crs}
     if geometry["type"] == "GeometryCollection":
         result["geometries"] = geometry["geometries"]

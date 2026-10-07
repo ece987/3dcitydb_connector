@@ -12,12 +12,25 @@ class CITYDB_UL_properties(bpy.types.UIList):
         split.prop(item, "value", text="", emboss=False)
 
 
+class CITYDB_UL_topological(bpy.types.UIList):
+    """Renders each CityDBTopologicalItem as a read-only name / collection / link row."""
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        split = layout.split(factor=0.5)
+        split.prop(item, "objectid", text="", emboss=False)
+        split.label(text=item.type)
+
+
 class CITYDB_PT_main_panel(bpy.types.Panel):
     bl_label = "3DCityDB Connector"
     bl_idname = "CITYDB_PT_main_panel"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "3DCityDB"
+    bl_icon = "WORLD"
+
+    def draw_header(self, context):
+        self.layout.label(text="", icon="WORLD")
 
     def draw(self, context):
         layout = self.layout
@@ -26,7 +39,7 @@ class CITYDB_PT_main_panel(bpy.types.Panel):
         # Server
         layout.label(text="1 · Server")
         layout.prop(props, "server_url", text="")
-        layout.operator("citydb.connect", text="Connect")
+        layout.operator("citydb.connect", text="Connect", icon="NETWORK_DRIVE")
 
         layout.separator()
 
@@ -44,85 +57,133 @@ class CITYDB_PT_main_panel(bpy.types.Panel):
 
         # Fetch (GET)
         layout.label(text="4 · Fetch") #renders the button
-        layout.operator("citydb.fetch_geometry", text="Fetch Geometry") #citydb.fetch_geometry is the bl_idname. So blender triggers button action
+        layout.operator("citydb.fetch_geometry", text="Fetch Feature", icon="IMPORT") #citydb.fetch_geometry is the bl_idname. So blender triggers button action
 
         layout.separator()
 
         # Push (POST)
         layout.label(text="Post")
-        layout.operator("citydb.push_geometry", text="Push Geometry")
+        layout.operator("citydb.push_geometry", text="Push Geometry", icon="EXPORT")
 
         layout.separator()
 
-        # Status
-        row = layout.row()
-        row.label(text="Session Active")
-        row.label(text="●", icon="KEYTYPE_MOVING_HOLD_VEC" if props.session_active else "KEYTYPE_EXTREME_VEC")
-
-        row = layout.row()
-        row.label(text="Unsaved Changes")
-        row.label(text="●", icon="KEYTYPE_MOVING_HOLD_VEC" if props.unsaved_changes else "KEYTYPE_EXTREME_VEC")
+        # Confirm
+        col = layout.column(align=True)
+        col.operator("citydb.confirm_geometry", text="Confirm Geometry", icon="MESH_DATA")
+        col.operator("citydb.confirm_properties", text="Confirm Properties", icon="PROPERTIES")
 
         layout.separator()
 
         # Actions
-        layout.operator("citydb.push_changes", text="Push Changes")
-        layout.operator("citydb.add_feature", text="Add New Feature")
-        layout.operator("citydb.replace_feature", text="Replace Feature")
-        layout.operator("citydb.delete_feature", text="Delete Feature")
+        layout.operator("citydb.push_changes", text="Push Changes", icon="FILE_TICK")
+        layout.operator("citydb.add_feature", text="Add New Feature", icon="ADD")
+        layout.operator("citydb.replace_feature", text="Replace Feature", icon="FILE_REFRESH")
+        layout.operator("citydb.delete_feature", text="Delete Feature", icon="TRASH")
 
 
 class CITYDB_PT_feature_menu(bpy.types.Panel):
-    bl_label = "Feature Properties"
+    bl_label = "Feature Identity"
     bl_idname = "CITYDB_PT_feature_menu"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "3DCityDB"
+    bl_parent_id = "CITYDB_PT_main_panel"
+    bl_icon = "INFO"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        self.layout.label(text="", icon="INFO")
 
     def draw(self, context):
         layout = self.layout
         props = context.scene.citydb
 
-        # Define thematic properties here so that user can assign (Feature Table)
-        layout.label(text="feature ID")
-        layout.prop(props, "feature_id", text="")
+        box = layout.box()
+        box.prop(props, "feature_id")
+        box.prop(props, "objectclass_id")
+        box.prop(props, "envelope")
+        box.prop(props, "last_modification_date")
+        box.prop(props, "updating_person")
+        box.prop(props, "reason_for_update")
+        box.prop(props, "creation_date")
+        box.prop(props, "termination_date")
 
-        layout.label(text="objectclass_id")
-        layout.prop(props, "objectclass_id", text="")
 
-        layout.label(text="envelope")
-        layout.prop(props, "envelope", text="")
+class CITYDB_PT_properties_menu(bpy.types.Panel):
+    bl_label = "Feature Properties"
+    bl_idname = "CITYDB_PT_properties_menu"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "3DCityDB"
+    bl_parent_id = "CITYDB_PT_main_panel"
+    bl_icon = "PRESET"
+    bl_options = {"DEFAULT_CLOSED"}
 
-        layout.label(text="last_modification_date")
-        layout.prop(props, "last_modification_date", text="")
+    def draw_header(self, context):
+        self.layout.label(text="", icon="PRESET")
 
-        layout.label(text="updating_person")
-        layout.prop(props, "updating_person", text="")
+    def draw(self, context):
+        layout = self.layout
+        props = context.scene.citydb
 
-        layout.label(text="reason_for_update")
-        layout.prop(props, "reason_for_update", text="")
+        box = layout.box()
+        header = box.split(factor=0.4)
+        header.label(text="Key")
+        header.label(text="Value")
 
-        layout.label(text="creation_date")
-        layout.prop(props, "creation_date", text="")
+        row = box.row()
+        row.template_list(
+            "CITYDB_UL_properties", "",
+            props, "properties",
+            props, "properties_index",
+        )
+        col = row.column(align=True)
+        col.operator("citydb.add_property", text="", icon="ADD")
+        col.operator("citydb.remove_property", text="", icon="REMOVE")
 
-        layout.label(text="termination_date")
-        layout.prop(props, "termination_date", text="")
 
-        # Define geometry properties here. User doesn't have to assign here. (Geometry_data Table)
-        # They only need to select context.obj.
-        # vertices, faces will be seen here automatically
+class CITYDB_PT_topology_menu(bpy.types.Panel):
+    bl_label = "Related Features"
+    bl_idname = "CITYDB_PT_topology_menu"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "3DCityDB"
+    bl_parent_id = "CITYDB_PT_main_panel"
+    bl_icon = "OUTLINER"
+    bl_options = {"DEFAULT_CLOSED"}
 
-        # layout.label(text="geometry_type")
-        # layout.prop(props, "geometry_type", text="")  # TODO: geometry_type not yet added to CityDBProperties
+    def draw_header(self, context):
+        self.layout.label(text="", icon="OUTLINER")
+
+    def draw(self, context):
+        layout = self.layout
+        props = context.scene.citydb
+
+        box = layout.box()
+        header = box.split(factor=0.5)
+        header.label(text="Name")
+        header.label(text="Collection")
+
+        box.template_list(
+            "CITYDB_UL_topological", "",
+            props, "topological",
+            props, "topological_index",
+        )
 
 
 def register():
     bpy.utils.register_class(CITYDB_PT_main_panel)
     bpy.utils.register_class(CITYDB_UL_properties)
+    bpy.utils.register_class(CITYDB_UL_topological)
     bpy.utils.register_class(CITYDB_PT_feature_menu)
+    bpy.utils.register_class(CITYDB_PT_properties_menu)
+    bpy.utils.register_class(CITYDB_PT_topology_menu)
 
 
 def unregister():
+    bpy.utils.unregister_class(CITYDB_PT_topology_menu)
+    bpy.utils.unregister_class(CITYDB_PT_properties_menu)
     bpy.utils.unregister_class(CITYDB_PT_feature_menu)
+    bpy.utils.unregister_class(CITYDB_UL_topological)
     bpy.utils.unregister_class(CITYDB_UL_properties)
     bpy.utils.unregister_class(CITYDB_PT_main_panel)

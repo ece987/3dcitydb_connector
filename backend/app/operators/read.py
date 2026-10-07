@@ -1,8 +1,9 @@
 import json
-from app.database.queries import fetch_item, fetch_collection, fetch_collection_count
+from app.database.queries import fetch_item, fetch_collection, fetch_collection_count, fetch_texture
 from app.models.feature import Feature, FeatureCollection
 from app.processors.converter import geometry_to_wgs84, polygons_of, merge_geometry_tree, _collect_polygon_coordinates
 from app.models.collection import COLLECTIONS
+from app.database.connection import get_srid, crs_uri
 
 ###====== FOR ITEMS ======###
 ###=======================###
@@ -18,19 +19,58 @@ CONFORMS_TO = [
 
 OBJECTCLASS_TO_NAME = {c["objectclass_id"]: c["name"] for c in COLLECTIONS.values()}
 
+# root "type" code of citydb.geometry_properties -> JSON-FG geometry type
+GEOMETRY_TYPE = {
+    5: "Polygon",
+    6: "MultiPolygon",      # CompositeSurface
+    8: "MultiPolygon",      # MultiSurface
+    9: "Polyhedron",        # Solid
+    10: "MultiPolyhedron",  # CompositeSolid
+    11: "MultiPolyhedron",  # MultiSolid
+}
+
 ### I re-unite each geometry (WKT leaf) with its geometry_properties.
 def _build_place(geometry_rows: list) -> dict:
 
     geometries = []
+    appearance = []
     for geo_row in geometry_rows or []:
         rings = polygons_of(geo_row["geometry"])
-        geometries.append(merge_geometry_tree(geo_row["properties"], rings))
+        tree = merge_geometry_tree(geo_row["properties"], rings)
+        tree["lod"] = geo_row["lod"]
+        tree["lod_name"] = geo_row["lod_name"]
+        tree["geometry_type"] = GEOMETRY_TYPE.get(tree.get("type"))
+        # appearance rows are keyed by ring objectid - hang each one on its polygon
+        by_objectid = {}
+        for entry in geo_row.get("appearance") or []:
+            by_objectid.setdefault(entry.get("objectid"), []).append(entry)
+        _attach_appearance(tree, by_objectid)
+        geometries.append(tree)
+        appearance.extend(e for entries in by_objectid.values() for e in entries)
 
     polygons = []
     for geom in geometries:
         polygons.extend(_collect_polygon_coordinates(geom))
 
-    return {"type": "Polyhedron", "geometries": geometries, "coordinates": [polygons]}
+    # LODs can differ in type (lod0 MultiPolygon, lod2 Polyhedron); one shared type or a collection
+    types = {g["geometry_type"] for g in geometries}
+    place_type = types.pop() if len(types) == 1 else "GeometryCollection"
+
+    return {"type": place_type, "geometries": geometries,
+            "coordinates": [polygons], "appearance": appearance}
+
+### Hang appearance on each polygon leaf; a ring with none stays null.
+### Entries also get the geometryIndex so Blender can address the face positionally.
+def _attach_appearance(node: dict, by_objectid: dict) -> None:
+    if node.get("geometryIndex") is not None:
+        oid = node.get("objectId") or node.get("objectid")
+        entries = by_objectid.get(oid)
+        if entries:
+            for entry in entries:
+                entry["geometryIndex"] = node["geometryIndex"]
+        node["appearance"] = entries or None
+    for child in node.get("children") or []:
+        _attach_appearance(child, by_objectid)
 
 ### Sub-features related via property.val_feature_id (depth 0 is the feature itself, skip it).
 ### link is left unset for now.
@@ -42,7 +82,7 @@ def _build_topological(hierarchy: list) -> list[dict]:
     ]
 
 ### Shared row -> Feature assembly, used by both single-item and collection fetches ##
-def _feature_from_row(row: dict) -> Feature:
+def _feature_from_row(row: dict, srid: int) -> Feature:
     geometry = row["geometry"] if isinstance(row["geometry"], dict) else json.loads(row["geometry"])
     geometry_rows = row["geometry_rows"] if isinstance(row["geometry_rows"], list) else json.loads(row["geometry_rows"] or "[]")
     # fetch_collection rows don't compute a hierarchy at all - only fetch_item does
@@ -56,25 +96,44 @@ def _feature_from_row(row: dict) -> Feature:
     if envelope and any(v is None for v in envelope):
         envelope = None
 
+    # fetch_collection doesn't select addresses; fetch_item does
+    address = row.get("address") or []
+    if isinstance(address, str):
+        address = json.loads(address)
+
+    def _ts(key):
+        return str(row[key]) if row.get(key) else None
+
+    # valid_from/valid_to are real-world validity -> JSON-FG "time"; open ends are ".."
+    valid_from, valid_to = _ts("valid_from"), _ts("valid_to")
+    time = {"interval": [valid_from or "..", valid_to or ".."]} if (valid_from or valid_to) else None
+
     return Feature(
         id=row["gmlid"],
         conformsTo=CONFORMS_TO,
-        coordRefSys="https://www.opengis.net/def/crs/EPSG/0/2056",
+        coordRefSys=crs_uri(srid),
         featureType=OBJECTCLASS_TO_NAME.get(row["objectclass_id"]),
-        geometry=geometry_to_wgs84(geometry),
+        geometry=geometry_to_wgs84(geometry, srid),
         feature={
             "objectid": row["gmlid"],
             "envelope": envelope,
             "objectclass_id": row["objectclass_id"],
-            "last_modification_date": str(row["last_modification_date"]) if row["last_modification_date"] else None,
+        },
+        time=time,
+        metadata={
+            "identifier": row.get("identifier"),
+            "identifier_codespace": row.get("identifier_codespace"),
+            "lineage": row.get("lineage"),
+            "last_modification_date": _ts("last_modification_date"),
             "updating_person": row["updating_person"],
             "reason_for_update": row["reason_for_update"],
-            "creation_date": str(row["creation_date"]) if row["creation_date"] else None,
-            "termination_date": str(row["termination_date"]) if row["termination_date"] else None,
+            "creation_date": _ts("creation_date"),
+            "termination_date": _ts("termination_date"),
         },
         place=_build_place(geometry_rows),
         topological=_build_topological(hierarchy),
         properties=properties,
+        address=address,
     )
 
 ## For a Single Feature ##
@@ -84,7 +143,14 @@ async def get_feature(collection_id: str, object_id : str):
     if row is None:
         return None
 
-    return _feature_from_row(row)
+    return _feature_from_row(row, await get_srid())
+
+async def get_texture(tex_image_id: int):
+    row = await fetch_texture(tex_image_id)
+    if row is None:
+        return None
+
+    return row
 
 ## For Collections ##
 async def get_collection(collection_id: str, bbox=None, limit: int = 1000, offset: int = 0, base_url: str = ""):
@@ -96,10 +162,11 @@ async def get_collection(collection_id: str, bbox=None, limit: int = 1000, offse
     rows = await fetch_collection(collection_id, bbox, limit, offset)
     number_matched = await fetch_collection_count(collection_id, bbox)
 
+    srid = await get_srid()
     features = []
     for row in rows:
         try:
-            features.append(_feature_from_row(row))
+            features.append(_feature_from_row(row, srid))
         except (ValueError, KeyError) as e:
             print(f"Skipping {row['gmlid']}: {e}")
             continue

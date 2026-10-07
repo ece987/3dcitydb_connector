@@ -1,7 +1,9 @@
 import json
 from datetime import datetime
-from app.database.queries import post_item, put_item
-from app.models.feature import Feature
+from app.database.queries import post_item, put_item, delete_item
+from fastapi import HTTPException
+from app.models.feature import Feature, Metadata
+from app.database.connection import get_srid, crs_uri
 from app.processors.converter import fgjson_to_geojson, place_to_geojson
 
 
@@ -27,8 +29,15 @@ def _place_to_geometry_properties(children: dict) -> dict:
         node["children"] = [_place_to_geometry_properties(leaf) for leaf in children["children"]]
     return node
 
+# Coordinates are written as-is in the database CRS, so data in any other CRS would land in the wrong place.
+async def _check_crs(feature: Feature):
+    expected = crs_uri(await get_srid())
+    if feature.coordRefSys.rstrip("/").rsplit("/", 1)[-1] != expected.rsplit("/", 1)[-1]:
+        raise HTTPException(status_code=400, detail=f"coordRefSys {feature.coordRefSys!r} does not match the database CRS {expected}")
+
 ## CREATE (POST) ##
 async def create_feature(collection_id: str, feature: Feature):
+    await _check_crs(feature)
     if feature.place:
         place_dict = feature.place.model_dump()
         geometry = place_to_geojson(place_dict)
@@ -37,15 +46,16 @@ async def create_feature(collection_id: str, feature: Feature):
         geometry = fgjson_to_geojson(feature.geometry)
         geometry_properties = None
     meta = feature.feature
+    md = feature.metadata or Metadata()  # provenance lives in the metadata block
     await post_item(
         collection_id,
         meta.objectid,
         geometry,
-        last_modification_date=_parse_datetime(meta.last_modification_date),
-        updating_person=meta.updating_person,
-        reason_for_update=meta.reason_for_update,
-        creation_date=_parse_datetime(meta.creation_date),
-        termination_date=_parse_datetime(meta.termination_date),
+        last_modification_date=_parse_datetime(md.last_modification_date),
+        updating_person=md.updating_person,
+        reason_for_update=md.reason_for_update,
+        creation_date=_parse_datetime(md.creation_date),
+        termination_date=_parse_datetime(md.termination_date),
         properties=feature.properties,
         geometry_properties=geometry_properties,
         envelope=meta.envelope
@@ -55,8 +65,10 @@ async def create_feature(collection_id: str, feature: Feature):
 ## REPLACE (PUT) ##
 async def replace_feature(collection_id: str, feature: Feature, feature_id: str):
     meta = feature.feature
+    md = feature.metadata or Metadata()  # provenance lives in the metadata block
     if feature_id != feature.id:
         return {"Message": "Feature id is not matched."}
+    await _check_crs(feature)
     
     if feature.place:
         place_dict = feature.place.model_dump()
@@ -69,14 +81,25 @@ async def replace_feature(collection_id: str, feature: Feature, feature_id: str)
     await put_item(collection_id,
         meta.objectid,
         geometry,
-        last_modification_date=_parse_datetime(meta.last_modification_date),
-        updating_person=meta.updating_person,
-        reason_for_update=meta.reason_for_update,
-        creation_date=_parse_datetime(meta.creation_date),
-        termination_date=_parse_datetime(meta.termination_date),
+        last_modification_date=_parse_datetime(md.last_modification_date),
+        updating_person=md.updating_person,
+        reason_for_update=md.reason_for_update,
+        creation_date=_parse_datetime(md.creation_date),
+        termination_date=_parse_datetime(md.termination_date),
         properties=feature.properties,
         geometry_properties=geometry_properties,
         envelope=meta.envelope
     )
 
     return {"Message": "Feature replaced succesfully"}
+
+## UPDATE (PATCH) ##
+
+## DELETE (DELETE) ##
+async def delete_feature(collection_id: str, feature_id: str):
+
+    await delete_item(collection_id,
+        feature_id,
+    )
+
+    return {"Message": "Feature deleted succesfully"}

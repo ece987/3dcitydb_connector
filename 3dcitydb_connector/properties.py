@@ -13,6 +13,12 @@ class CityDBPropertyItem(bpy.types.PropertyGroup):
     )
 
 
+class CityDBTopologicalItem(bpy.types.PropertyGroup):
+    objectid: bpy.props.StringProperty(name="Name")
+    type: bpy.props.StringProperty(name="Collection")
+    link: bpy.props.StringProperty(name="Link")
+
+
 class CityDBProperties(bpy.types.PropertyGroup):
     server_url: bpy.props.StringProperty(
         name="Server",
@@ -29,6 +35,11 @@ class CityDBProperties(bpy.types.PropertyGroup):
         description="ID (gmlid) of a specific feature; leave empty to fetch all features in the collection",
         default="",
     )
+    crs: bpy.props.StringProperty(
+        name="CRS",
+        description="Coordinate reference system of the database, taken from the last fetch",
+        default="",
+    )
     session_active: bpy.props.BoolProperty(
         name="Session Active",
         description="Whether the last connection attempt to the server succeeded",
@@ -43,6 +54,13 @@ class CityDBProperties(bpy.types.PropertyGroup):
     properties_index: bpy.props.IntProperty(
         name="Properties Index",
         description="Currently selected row in the thematic properties list",
+        default=0,
+    )
+
+    topological: bpy.props.CollectionProperty(type=CityDBTopologicalItem)
+    topological_index: bpy.props.IntProperty(
+        name="Related Features",
+        description="Currently selected row in the related-features list",
         default=0,
     )
 
@@ -87,12 +105,12 @@ class CityDBProperties(bpy.types.PropertyGroup):
         default="",
     )
 
-
     # geometry_type: bpy.props.EnumProperty(...)  # TODO: for CRUD operations, not wired up yet
 
 
 def register():
     bpy.utils.register_class(CityDBPropertyItem)
+    bpy.utils.register_class(CityDBTopologicalItem)
     bpy.utils.register_class(CityDBProperties)
     bpy.types.Scene.citydb = bpy.props.PointerProperty(type=CityDBProperties)
 
@@ -100,4 +118,5 @@ def register():
 def unregister():
     del bpy.types.Scene.citydb
     bpy.utils.unregister_class(CityDBProperties)
+    bpy.utils.unregister_class(CityDBTopologicalItem)
     bpy.utils.unregister_class(CityDBPropertyItem)

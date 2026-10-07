@@ -25,6 +25,16 @@ def fetch_item(server_url, collection_id, feature_id):
     url = f"{server_url}/collections/{collection_id}/items/{feature_id}"
     return get(url)
 
+# Downloading texture/images
+def download_bytes(url, timeout=20):
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        return response.read()
+
+# Then fetch texture/images
+def fetch_texture(server_url, tex_image_id):
+    url = f"{server_url}/textures/{tex_image_id}"
+    return download_bytes(url)
+
 # We use the same get fucntion here but define a new URL path
 def fetch_envelope(server_url, collection_id, bbox=None):
     url = f"{server_url}/collections/{collection_id}/envelope"
@@ -32,7 +42,8 @@ def fetch_envelope(server_url, collection_id, bbox=None):
         url += f"?bbox={bbox}"
     return get(url)
 
-### POST
+### POST METHODS ###
+### CREATE ###
 def post(url, payload, timeout=10):
     data = json.dumps(payload).encode("utf-8")
     headers = {
@@ -50,6 +61,8 @@ def create_item(server_url, collection_id, feature_id, feature_data):
     url = f"{server_url}/collections/{collection_id}/items/{feature_id}"
     return post(url, feature_data)
 
+
+### REPLACE ###
 def put(url, payload, timeout=10):
     data = json.dumps(payload).encode("utf-8")
     headers = {
@@ -66,3 +79,24 @@ def put(url, payload, timeout=10):
 def replace_item(server_url, collection_id, feature_id, feature_data):
     url = f"{server_url}/collections/{collection_id}/items/{feature_id}"
     return put(url, feature_data)
+
+
+### UPDATE ###
+
+### DELETE ###
+def delete(url, payload, timeout=10):
+    data = json.dumps(payload).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "Python-urllib/3.x",
+    }
+    request = urllib.request.Request(url, data=data, headers=headers, method="DELETE")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8')}") from e
+
+def delete_item(server_url, collection_id, feature_id, feature_data):
+    url = f"{server_url}/collections/{collection_id}/items/{feature_id}"
+    return delete(url, feature_data)

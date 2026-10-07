@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Query, Request, Response, HTTPException 
 from fastapi.responses import JSONResponse
-from app.operators.crud import create_feature, replace_feature
-from app.operators.read import get_feature, get_collection
+from app.operators.crud import create_feature, replace_feature, delete_feature
+from app.operators.read import get_feature, get_texture, get_collection
 from app.models.feature import Feature
 
 
@@ -26,6 +26,15 @@ async def get_items(
     base_url = str(request.base_url).rstrip("/")
     result = await get_collection(collection_id, parsed_bbox, limit, offset, base_url)
     return result.model_dump()
+
+@router.get("/textures/{tex_image_id}")
+async def get_texture_image(
+    tex_image_id: int,
+):
+    result = await get_texture(tex_image_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Texture {tex_image_id} not found")
+    return Response(content=result["image_data"], media_type=result["mime_type"])
 
 @router.get("/collections/{collection_id}/items/{feature_id}", response_class=GeoJSONResponse)
 async def get_item(
@@ -56,3 +65,16 @@ async def replace_item(
     response: Response,
     ):
     return await replace_feature(collection_id, feature, feature_id)
+
+
+### REPLACE (PUT) ####
+
+### DELETE (DELETE) ####
+@router.delete("/collections/{collection_id}/items/{feature_id}")
+async def delete_item(
+    collection_id:str,
+    feature_id:str,
+    request: Request,
+    response: Response,
+    ):
+    return await delete_feature(collection_id, feature_id)

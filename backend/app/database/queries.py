@@ -23,19 +23,24 @@ async def fetch_collection(collection_id: str, bbox: list[float] | None = None, 
         bbox_filter = f"""
             AND ST_Intersects(
                 dumped.geom,
-                ST_Transform(ST_MakeEnvelope({bbox[0]}, {bbox[1]}, {bbox[2]}, {bbox[3]}, 4326), 2056)
+                ST_Transform(ST_MakeEnvelope({bbox[0]}, {bbox[1]}, {bbox[2]}, {bbox[3]}, 4326), (SELECT srid FROM citydb.database_srs))
             )
         """
-
+    
     query = f"""
         SELECT
             f.objectid AS gmlid,
             f.objectclass_id,
+            f.identifier,
+            f.identifier_codespace,
+            f.lineage,
             f.last_modification_date,
             f.updating_person,
             f.reason_for_update,
             f.creation_date,
             f.termination_date,
+            f.valid_from,
+            f.valid_to,
             ARRAY[
                 ST_XMin(f.envelope), ST_YMin(f.envelope), ST_ZMin(f.envelope),
                 ST_XMax(f.envelope), ST_YMax(f.envelope), ST_ZMax(f.envelope)
@@ -46,11 +51,14 @@ async def fetch_collection(collection_id: str, bbox: list[float] | None = None, 
 
             (SELECT json_agg(json_build_object(
                         'geometry', (SELECT ST_AsGeoJSON(ST_Multi(ST_Collect(d2.geom)))::json
-                                     FROM ST_Dump(gd2.geometry::geometry) AS d2),
-                        'properties', gd2.geometry_properties
+                                    FROM ST_Dump(gd2.geometry::geometry) AS d2),
+                        'properties', gd2.geometry_properties,
+                        'lod',        p.val_lod,
+                        'lod_name',   p.name
                     ))
-             FROM citydb.geometry_data gd2
-             WHERE gd2.feature_id = f.id) AS geometry_rows,
+            FROM citydb.geometry_data gd2
+            LEFT JOIN citydb.property p ON p.val_geometry_id = gd2.id
+            WHERE gd2.feature_id = f.id) AS geometry_rows,
 
             COALESCE((
                 SELECT json_agg(json_build_object(
@@ -107,7 +115,7 @@ async def fetch_collection_count(collection_id: str, bbox: list[float] | None = 
         bbox_filter = f"""
             AND ST_Intersects(
                 dumped.geom,
-                ST_Transform(ST_MakeEnvelope({bbox[0]}, {bbox[1]}, {bbox[2]}, {bbox[3]}, 4326), 2056)
+                ST_Transform(ST_MakeEnvelope({bbox[0]}, {bbox[1]}, {bbox[2]}, {bbox[3]}, 4326), (SELECT srid FROM citydb.database_srs))
             )
         """
 
@@ -155,6 +163,24 @@ async def fetch_extent(collection_id: str) -> list[float] | None:
         return None
     return [row["minx"], row["miny"], row["maxx"], row["maxy"]]
 
+### fetch_texture returns the raw image file of one tex_image row.
+# JSON-FG only carries tex_image_id per ring; Blender downloads the image separately by that id.
+async def fetch_texture(tex_image_id: int) -> dict | None:
+    pool = await get_pool()
+
+    query = """
+        SELECT image_data, mime_type
+        FROM citydb.tex_image
+        WHERE id = $1
+    """
+
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(query, tex_image_id)
+
+    if row is None or row["image_data"] is None:
+        return None
+    return {"image_data": row["image_data"], "mime_type": row["mime_type"]}
+
 ### fetch_item query one single feature with its geometry.
 async def fetch_item(collection_id:str, object_id: str):
     pool = await get_pool()
@@ -163,11 +189,16 @@ async def fetch_item(collection_id:str, object_id: str):
         SELECT
             f.objectid AS gmlid,
             f.objectclass_id,
+            f.identifier,
+            f.identifier_codespace,
+            f.lineage,
             f.last_modification_date,
             f.updating_person,
             f.reason_for_update,
             f.creation_date,
             f.termination_date,
+            f.valid_from,
+            f.valid_to,
             ARRAY[
                 ST_XMin(f.envelope), ST_YMin(f.envelope), ST_ZMin(f.envelope),
                 ST_XMax(f.envelope), ST_YMax(f.envelope), ST_ZMax(f.envelope)
@@ -179,9 +210,45 @@ async def fetch_item(collection_id:str, object_id: str):
             (SELECT json_agg(json_build_object(
                         'geometry', (SELECT ST_AsGeoJSON(ST_Multi(ST_Collect(d2.geom)))::json
                                      FROM ST_Dump(gd2.geometry::geometry) AS d2),
-                        'properties', gd2.geometry_properties
+                        'properties', gd2.geometry_properties,
+                        'lod',        p.val_lod,
+                        'lod_name',   p.name,
+                        'appearance', (
+                            SELECT json_agg(json_build_object(
+                                'objectid',         m.key,
+                                'objectclass_id',   sd.objectclass_id,
+                                'is_front',         sd.is_front::bool,
+                                'theme',            a.theme,
+                                'shininess',        sd.x3d_shininess,
+                                'transparency',     sd.x3d_transparency,
+                                'ambient_intensity',sd.x3d_ambient_intensity,
+                                'specular_color',   sd.x3d_specular_color,
+                                'diffuse_color',    sd.x3d_diffuse_color,
+                                'emissive_color',   sd.x3d_emissive_color,
+                                'is_smooth',        sd.x3d_is_smooth::bool,
+                                'tex_image_id',     sd.tex_image_id,
+                                'tex_wrap_mode',    sd.tex_wrap_mode,
+                                'tex_texture_type', sd.tex_texture_type,
+                                'image_uri',        ti.image_uri,
+                                'mime_type',        ti.mime_type,
+                                'gt_orientation',   sd.gt_orientation,
+                                'texture_mapping',  CASE WHEN jsonb_typeof(m.value)='array'
+                                                         THEN m.value ELSE NULL END
+                            ))
+                            FROM citydb.surface_data_mapping sdm
+                            JOIN citydb.surface_data sd ON sd.id = sdm.surface_data_id
+                            LEFT JOIN citydb.tex_image ti ON ti.id = sd.tex_image_id
+                            LEFT JOIN citydb.appear_to_surface_data a2sd ON a2sd.surface_data_id = sd.id
+                            LEFT JOIN citydb.appearance a ON a.id = a2sd.appearance_id
+                            CROSS JOIN LATERAL jsonb_each(
+                                COALESCE(sdm.material_mapping, sdm.texture_mapping,
+                                         sdm.georeferenced_texture_mapping, '{}'::jsonb)
+                            ) AS m(key, value)
+                            WHERE sdm.geometry_data_id = gd2.id
+                        )
                     ))
              FROM citydb.geometry_data gd2
+             LEFT JOIN citydb.property p ON p.val_geometry_id = gd2.id
              WHERE gd2.feature_id = f.id) AS geometry_rows,
 
             COALESCE((
@@ -192,7 +259,21 @@ async def fetch_item(collection_id:str, object_id: str):
                         ))
                 FROM citydb.property p
                 WHERE p.feature_id = f.id AND p.parent_id IS NULL
-            ), '[]') AS properties
+            ), '[]') AS properties,
+
+            COALESCE((
+                SELECT json_agg(json_build_object(
+                            'objectid',     a.objectid,
+                            'street',       a.street,
+                            'house_number', a.house_number,
+                            'zip_code',     a.zip_code,
+                            'city',         a.city,
+                            'country',      a.country
+                        ))
+                FROM citydb.property p
+                JOIN citydb.address a ON a.id = p.val_address_id
+                WHERE p.feature_id = f.id
+            ), '[]') AS address
 
         FROM citydb.feature f
         JOIN citydb.geometry_data gd ON gd.feature_id = f.id
@@ -272,7 +353,7 @@ async def post_item(collection_id: str, objectid: str, geometry: dict, envelope:
         )
         VALUES (
             $1, $2, $3, $4,
-            ST_3DMakeBox(ST_MakePoint($5, $6, $7), ST_MakePoint($8, $9, $10)),
+            ST_SetSRID(ST_3DMakeBox(ST_MakePoint($5, $6, $7), ST_MakePoint($8, $9, $10))::geometry, (SELECT srid FROM citydb.database_srs)),
             $11, $12, $13, $14, $15
         )
         RETURNING id
@@ -285,7 +366,7 @@ async def post_item(collection_id: str, objectid: str, geometry: dict, envelope:
             geometry_properties,
             feature_id
         )
-        VALUES (ST_SetSRID(ST_GeomFromGeoJSON($1), 2056), $2, $3, $4)
+        VALUES (ST_SetSRID(ST_GeomFromGeoJSON($1), (SELECT srid FROM citydb.database_srs)), $2, $3, $4)
     """
 
     insert_property = """
@@ -368,7 +449,7 @@ async def put_item(collection_id: str, objectid: str, geometry: dict, envelope: 
         objectclass_id = $1,
         identifier = $2,
         identifier_codespace = $3,
-        envelope = ST_3DMakeBox(ST_MakePoint($4, $5, $6), ST_MakePoint($7, $8, $9)),
+        envelope = ST_SetSRID(ST_3DMakeBox(ST_MakePoint($4, $5, $6), ST_MakePoint($7, $8, $9))::geometry, (SELECT srid FROM citydb.database_srs)),
         last_modification_date = $10,
         updating_person = $11,
         reason_for_update = $12,
@@ -383,7 +464,7 @@ async def put_item(collection_id: str, objectid: str, geometry: dict, envelope: 
         DELETE FROM citydb.geometry_data WHERE feature_id = $4
         )
         INSERT INTO citydb.geometry_data (geometry, implicit_geometry, geometry_properties, feature_id)
-        VALUES (ST_SetSRID(ST_GeomFromGeoJSON($1), 2056), $2, $3, $4)
+        VALUES (ST_SetSRID(ST_GeomFromGeoJSON($1), (SELECT srid FROM citydb.database_srs)), $2, $3, $4)
     """
     delete_properties = f"""
         DELETE FROM citydb.property
@@ -426,6 +507,170 @@ async def put_item(collection_id: str, objectid: str, geometry: dict, envelope: 
                 
                 rows = [(name, *_property_columns(value), feature_row["id"]) for name, value in (properties or {}).items()]
                 if rows:
-                    await conn.executemany(replace_properties, rows)         
+                    await conn.executemany(replace_properties, rows) 
 
+
+
+#### UPDATE(PATCH) ####
+#### User udpates a part of an existing feature
+
+async def patch_item(collection_id: str, objectid: str, geometry: dict, envelope: list[float] | None = None,
+    last_modification_date: datetime | None = None,
+    updating_person: str | None = None,
+    reason_for_update: str | None = None,
+    creation_date: datetime | None = None,
+    termination_date: datetime | None = None,
+    properties: dict[str, Any] | None = None,
+    geometry_properties: list | None = None,
+):
+    pool = await get_pool()
+
+    collection = COLLECTIONS.get(collection_id)
+    if collection is None:
+        raise ValueError(f"Unknown collection: {collection_id}")
+
+    objectclass_id = collection["objectclass_id"]
+
+    ## helper function for property table
+    _URI_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+    # citydb.datatype ids: 1=Undefined 2=Boolean 3=Integer 4=Double 5=String 6=URI 7=Timestamp
+    def _property_columns(value):
+        # returns: val_string, val_int, val_double, val_timestamp, val_uri, val_array, datatype_id
+        if value is None:
+            return None, None, None, None, None, None, 1
+        if isinstance(value, bool):
+            return None, int(value), None, None, None, None, 2
+        if isinstance(value, int):
+            return None, value, None, None, None, None, 3
+        if isinstance(value, float):
+            return None, None, value, None, None, None, 4
+        if isinstance(value, (date, datetime)):
+            return None, None, None, value, None, None, 7
+        if isinstance(value, list):
+            return None, None, None, None, None, json.dumps(value), 1
+        if isinstance(value, str):
+            if _URI_RE.match(value):
+                return None, None, None, None, value, None, 6
+            try:
+                return None, None, None, datetime.fromisoformat(value), None, None, 7
+            except ValueError:
+                pass
+            return value, None, None, None, None, None, 5
+        return None, None, None, None, None, None, 1
+
+    update_feature = f"""
+    UPDATE citydb.feature SET
+        objectclass_id = COALESCE ($1, objectclass_id),
+        envelope = COALESCE(ST_3DMakeBox(ST_MakePoint($4,$5,$6), ST_MakePoint($7,$8,$9)), envelope,
+        last_modification_date = COALESCE ($10, last_modification_date),
+        updating_person = COALESCE ($11, updating_person),
+        reason_for_update = COALESCE ($12, reason_for_update),
+        creation_date = COALESCE ($13, creation_date),
+        termination_date = COALESCE ($14, termination_date)
+
+    WHERE objectid = $15
+    RETURNING id
+        """
+    update_geometry = f"""
+        WITH deleted AS (
+        DELETE FROM citydb.geometry_data WHERE feature_id = $4
+        )
+        INSERT INTO citydb.geometry_data (geometry, implicit_geometry, geometry_properties, feature_id)
+        VALUES (ST_SetSRID(ST_GeomFromGeoJSON($1), (SELECT srid FROM citydb.database_srs)), $2, $3, $4)
+    """
+
+    update_properties = f"""
+        INSERT INTO citydb.property (name, val_string, val_int, val_double, val_timestamp, val_uri, val_array, datatype_id, feature_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            ON CONFLICT (feature_id, name) DO UPDATE SET
+            val_string = EXCLUDED.val_string,
+            val_int = EXCLUDED.val_int,
+            val_double = EXCLUDED.val_double,
+            val_timestamp = EXCLUDED.val_timestamp,
+            val_uri = EXCLUDED.val_uri,
+            val_array = EXCLUDED.val_array,
+            datatype_id = EXCLUDED.datatype_id
+
+    """
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+                feature_row = await conn.fetchrow (
+                    update_feature,
+                    objectclass_id,
+                    None,  # identifier
+                    None,  # identifier_codespace
+                    *(envelope or [None] * 6),
+                    last_modification_date,
+                    updating_person,
+                    reason_for_update,
+                    creation_date,
+                    termination_date,
+                    objectid,  # for WHERE objectid = $15
+            )
+                if feature_row is None:
+                    raise ValueError(f"Feature not found: {objectid}")
+
+                await conn.execute(
+                    update_geometry,
+                    str(geometry), 
+                    None, 
+                    json.dumps(geometry_properties) if geometry_properties else None, 
+                    feature_row["id"],)
+
+                await conn.execute(
+                    delete_properties, 
+                    feature_row["id"])
+                
+                rows = [(name, *_property_columns(value), feature_row["id"]) for name, value in (properties or {}).items()]
+                if rows:
+                    await conn.executemany(update_properties, rows) 
+
+#### DELETE (DELETE) ####
+#### User deletes a feature from the database
+#### Only distinction in here the feature itself. If feature is a super-feature like a feature combining all other features (whether including geometry or not)
+#### If user deletes a super-feature system should give a warning to the user "This function will delete all the other features related to this feature. Do you want to proceed?"
+#### If the feature is a single-independent one, it'll be deleted without no warning.
+
+async def delete_item(collection_id: str, objectid: str
+):
+    
+    pool = await get_pool()
+
+    collection = COLLECTIONS.get(collection_id)
+    if collection is None:
+        raise ValueError(f"Unknown collection: {collection_id}")
+
+    objectclass_id = collection["objectclass_id"]
+
+    ## first check if feature is there, also we need to make sure only the selected row will be deleted.
+
+    check_feature = f"""
+    SELECT * FROM citydb.feature 
+    WHERE objectid = $1;
+    """
+
+    delete_feature = f"""
+    DELETE FROM citydb.feature
+    WHERE id = $1
+    """
+        
+    ### I don't need to write query for geometry_data and property tables
+    ### as I tried on the zurichdb, if a feature is deleted, all related information is also deleted.
+
+    async with pool.acquire() as conn:
+            async with conn.transaction():
+                    feature_row = await conn.fetchrow (
+                        check_feature,
+                        objectid,
+                    )
+
+                    if feature_row is None:
+                        raise ValueError(f"Feature not found: {objectid}")
+
+                    await conn.execute(
+                    delete_feature,
+                    feature_row["id"],)
+                
 
