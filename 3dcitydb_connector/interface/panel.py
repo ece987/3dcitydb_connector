@@ -59,11 +59,19 @@ class CITYDB_PT_main_panel(bpy.types.Panel):
         layout.label(text="4 · Fetch") #renders the button
         layout.operator("citydb.fetch_geometry", text="Fetch Feature", icon="IMPORT") #citydb.fetch_geometry is the bl_idname. So blender triggers button action
 
-        layout.separator()
-
-        # Push (POST)
-        layout.label(text="Post")
-        layout.operator("citydb.push_geometry", text="Push Geometry", icon="EXPORT")
+        # LOD switch for the feature in the Feature field, always drawn;
+        # LODs that weren't fetched are greyed out, the visible one is pressed
+        fid = props.feature_id.strip()
+        lod_objects = {o["lod"]: o for o in context.scene.objects
+                       if o.get("feature_id") == fid and "lod" in o}
+        row = layout.row(align=True)
+        for lod in range(4):
+            obj = lod_objects.get(lod)
+            cell = row.row(align=True)
+            cell.enabled = obj is not None
+            op = cell.operator("citydb.show_lod", text=f"LOD {lod}",
+                               depress=obj is not None and not obj.hide_get())
+            op.lod = lod
 
         layout.separator()
 
@@ -75,7 +83,7 @@ class CITYDB_PT_main_panel(bpy.types.Panel):
         layout.separator()
 
         # Actions
-        layout.operator("citydb.push_changes", text="Push Changes", icon="FILE_TICK")
+        layout.operator("citydb.update_feature", text="Update Feature", icon="FILE_TICK")
         layout.operator("citydb.add_feature", text="Add New Feature", icon="ADD")
         layout.operator("citydb.replace_feature", text="Replace Feature", icon="FILE_REFRESH")
         layout.operator("citydb.delete_feature", text="Delete Feature", icon="TRASH")

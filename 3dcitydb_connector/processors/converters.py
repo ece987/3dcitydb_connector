@@ -1,5 +1,6 @@
 ### We define the logic of geometry converter FG-JSON <-> MESH DATA (serialization)
 
+import uuid
 from typing import Any
 
 def _collect_polyhedron_rings(node: dict) -> list:
@@ -25,12 +26,16 @@ GEOMETRY_TYPE = {
     11: "MultiPolyhedron",  # MultiSolid
 }
 
-def mesh_to_place(mesh_data: dict, feature_id: str, crs: str, geometry_type: int = 9) -> dict:
+# face_objectids: one stored polygon id per face (UPDATE), aligned with mesh_data["faces"]; None = invent ids (CREATE/REPLACE)
+# lod: written on the root so the backend knows which geometry row to overwrite
+def mesh_to_place(mesh_data: dict, feature_id: str, crs: str, geometry_type: int = 9,
+                  face_objectids: list[str | None] | None = None, lod: int | None = None) -> dict:
 
     vertices = mesh_data["vertices"]
     faces = mesh_data["faces"]
     origin = mesh_data["origin"]
 
+    seen = set()
     leaves = []
     for i, face in enumerate(faces):
         # add origin back to each vertex (reverse the origin subtraction)
@@ -42,7 +47,15 @@ def mesh_to_place(mesh_data: dict, feature_id: str, crs: str, geometry_type: int
         ]
         ring.append(ring[0])  # close the ring (GeoJSON convention)
 
-        objectid = f"{feature_id}_{i}"
+        if face_objectids is None:
+            objectid = f"{feature_id}_{i}"
+        else:
+            # extrude/duplicate copies the id to new faces: the lowest index keeps it,
+            # later copies and faces without an id get a fresh one
+            objectid = face_objectids[i]
+            if not objectid or objectid in seen:
+                objectid = f"face_{uuid.uuid4()}"
+            seen.add(objectid)
         leaves.append({"type": 5, "objectid": objectid, "geometryIndex": i, "coordinates": [ring]})
 
     # only a Solid wraps its polygons in a shell (6); surfaces hold them directly
@@ -50,6 +63,8 @@ def mesh_to_place(mesh_data: dict, feature_id: str, crs: str, geometry_type: int
         root = {"type": 9, "children": [{"type": 6, "children": leaves}]}
     else:
         root = {"type": geometry_type, "children": leaves}
+    if lod is not None:
+        root["lod"] = lod
 
     return {
         "type": GEOMETRY_TYPE.get(geometry_type, "Polyhedron"),

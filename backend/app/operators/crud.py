@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from app.database.queries import post_item, put_item, delete_item
+from app.database.queries import post_item, put_item, patch_item, delete_item
 from fastapi import HTTPException
 from app.models.feature import Feature, Metadata
 from app.database.connection import get_srid, crs_uri
@@ -91,9 +91,37 @@ async def replace_feature(collection_id: str, feature: Feature, feature_id: str)
         envelope=meta.envelope
     )
 
-    return {"Message": "Feature replaced succesfully"}
+    return {"Message": "Feature replaced succesfully."}
 
 ## UPDATE (PATCH) ##
+async def update_feature(collection_id: str, feature: Feature, feature_id: str):
+    meta = feature.feature
+    md = feature.metadata or Metadata() 
+    if feature_id != feature.id:
+        raise HTTPException(status_code=400, detail="Feature id does not match the URL")
+    await _check_crs(feature)
+
+    # UPDATE keeps polygon ids, so it needs the place tree; plain geometry has no ids or lod
+    if not feature.place:
+        raise HTTPException(status_code=400, detail="UPDATE needs place geometry (objectIds + lod)")
+    root = feature.place.model_dump()["geometries"][0]
+    if root.get("lod") is None:
+        raise HTTPException(status_code=400, detail="Root geometry has no lod")
+
+    await patch_item(collection_id,
+        meta.objectid,
+        root,
+        str(root["lod"]),  # val_lod is a text column
+        last_modification_date=_parse_datetime(md.last_modification_date),
+        updating_person=md.updating_person,
+        reason_for_update=md.reason_for_update,
+        creation_date=_parse_datetime(md.creation_date),
+        termination_date=_parse_datetime(md.termination_date),
+        properties=None,  # parked: update_properties' ON CONFLICT has no unique constraint to hit
+        envelope=meta.envelope,
+    )
+
+    return {"Message": "Feature updated succesfully."}
 
 ## DELETE (DELETE) ##
 async def delete_feature(collection_id: str, feature_id: str):

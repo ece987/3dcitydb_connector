@@ -22,15 +22,16 @@ class GeometryNode(BaseModel):
     # citydb.geometry_properties spells this "objectId"; the addon sends "objectid"
     model_config = ConfigDict(populate_by_name=True)
 
-    type: int
+    # citydb code on children and in push payloads; a fetched root carries the JSON-FG name, e.g. "Polyhedron"
+    type: int | str
     objectid: str | None = Field(default=None, alias="objectId")
     geometryIndex: int | None = None
-    coordinates: list[list[list[float]]] | None = None
+    coordinates: list | None = None  # a polygon on leaves; on a fetched root, nested by its JSON-FG type
     appearance: list["AppearanceProperties"] | None = None
     children: list["GeometryNode"] | None = None
     lod: int | None = None
     lod_name: str | None = None
-    geometry_type: str | None = None  # JSON-FG name of a root geometry, e.g. "Polyhedron"; null on children
+    geometry_type: int | None = None  # citydb code of a fetched root (9 Solid, 8 MultiSurface, ...); null on children
 
 class AppearanceProperties(BaseModel):
     objectid: str | None = None
@@ -66,7 +67,7 @@ class History(BaseModel):
 class Place(BaseModel):
     type: str | None = None
     geometries: list[GeometryNode]
-    coordinates: list[list[list[list[list[float]]]]] | None = None  # shells > polygons > rings > points > [x,y,z]
+    coordinates: list | None = None  # nested by type; absent for a GeometryCollection
     appearance: list[AppearanceProperties] = []
 
 class PropertyItem(BaseModel):

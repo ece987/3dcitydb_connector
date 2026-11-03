@@ -22,10 +22,11 @@ class CITYDB_OT_connect(bpy.types.Operator):
 
 # Scene reference: one real-world point (CRS coordinates) that Blender's (0,0,0) stands for.
 # Shared by every object so buildings sit next to each other; kept across fetches,
-# reset only when there is none yet or the database CRS changes.
+# reset when there is none yet, the database CRS changes, or no fetched object is left in the scene.
 # Stored as an ID property because those are 64-bit; obj.location is only 32-bit.
 def _scene_reference(scene, candidate, crs):
-    if "citydb_ref" not in scene or scene.get("citydb_ref_crs") != crs:
+    has_objects = any("feature_id" in o for o in scene.objects)
+    if not has_objects or "citydb_ref" not in scene or scene.get("citydb_ref_crs") != crs:
         scene["citydb_ref"] = [float(c) for c in candidate]
         scene["citydb_ref_crs"] = crs
     return list(scene["citydb_ref"])
@@ -63,11 +64,13 @@ class CITYDB_OT_fetch_geometry(bpy.types.Operator):
             meta = feature.get("feature", {})
             props.objectclass_id = str(meta.get("objectclass_id", ""))
             props.envelope = meta.get("envelope") or (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-            props.last_modification_date = meta.get("last_modification_date") or ""
-            props.updating_person = meta.get("updating_person") or ""
-            props.reason_for_update = meta.get("reason_for_update") or ""
-            props.creation_date = meta.get("creation_date") or ""
-            props.termination_date = meta.get("termination_date") or ""
+            # dates and person live in the "metadata" block, not in "feature"
+            md = feature.get("metadata") or {}
+            props.last_modification_date = md.get("last_modification_date") or ""
+            props.updating_person = md.get("updating_person") or ""
+            props.reason_for_update = md.get("reason_for_update") or ""
+            props.creation_date = md.get("creation_date") or ""
+            props.termination_date = md.get("termination_date") or ""
 
             props.properties.clear()
             for name, value in feature.get("properties", {}).items():
@@ -143,7 +146,7 @@ class CITYDB_OT_fetch_geometry(bpy.types.Operator):
                     obj["lod"] = lod
                 # root type code (9 Solid, 8 MultiSurface, ...) so push writes the same type back
                 if part.get("geometries"):
-                    obj["geometry_type"] = part["geometries"][0].get("type")
+                    obj["geometry_type"] = part["geometries"][0].get("geometry_type")
                 context.collection.objects.link(obj)
                 lod_objects[lod] = obj
 
@@ -158,11 +161,31 @@ class CITYDB_OT_fetch_geometry(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# Show one LOD of the feature in the Feature field, hide its other LODs (same as the Outliner eye icon)
+class CITYDB_OT_show_lod(bpy.types.Operator):
+    bl_idname = "citydb.show_lod"
+    bl_label = "Show LOD"
+
+    lod: bpy.props.IntProperty()
+
+    def execute(self, context):
+        fid = context.scene.citydb.feature_id.strip()
+        for o in context.scene.objects:
+            if o.get("feature_id") == fid and "lod" in o:
+                o.hide_set(o["lod"] != self.lod)
+                o.select_set(o["lod"] == self.lod)
+                if o["lod"] == self.lod:
+                    context.view_layer.objects.active = o  # UPDATE reads the LOD from the active object
+        return {"FINISHED"}
+
+
 def register():
     bpy.utils.register_class(CITYDB_OT_connect)
     bpy.utils.register_class(CITYDB_OT_fetch_geometry)
+    bpy.utils.register_class(CITYDB_OT_show_lod)
 
 
 def unregister():
+    bpy.utils.unregister_class(CITYDB_OT_show_lod)
     bpy.utils.unregister_class(CITYDB_OT_fetch_geometry)
     bpy.utils.unregister_class(CITYDB_OT_connect)

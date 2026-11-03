@@ -514,14 +514,49 @@ async def put_item(collection_id: str, objectid: str, geometry: dict, envelope: 
 #### UPDATE(PATCH) ####
 #### User udpates a part of an existing feature
 
-async def patch_item(collection_id: str, objectid: str, geometry: dict, envelope: list[float] | None = None,
+# polygons (type 5) of the incoming place tree, in order
+def _collect_leaves(node: dict) -> list[dict]:
+    if node.get("type") == 5:
+        return [node]
+    leaves = []
+    for child in node.get("children") or []:
+        leaves.extend(_collect_leaves(child))
+    return leaves
+
+# nested place tree from Blender -> (WKT for the geometry column, flat v5 geometry_properties)
+# a Solid (9) keeps its shell (6) at children[0]; polygons point to it with "parent": 0
+def _build_geometry(root: dict, root_objectid: str | None, shell_objectid: str | None) -> tuple[str, dict]:
+    leaves = _collect_leaves(root)
+    if not leaves:
+        raise ValueError("Geometry has no polygons")
+
+    has_shell = root.get("type") == 9
+    children = [{"type": 6, "objectId": shell_objectid}] if has_shell else []
+    polygons = []
+
+    for i, leaf in enumerate(leaves):
+        rings = ", ".join(
+            "(" + ", ".join(" ".join(str(c) for c in pt[:3]) for pt in ring) + ")"
+            for ring in leaf["coordinates"]
+        )
+        polygons.append(f"({rings})")
+
+        child = {"type": 5, "objectId": leaf.get("objectid") or leaf.get("objectId"), "geometryIndex": i}
+        if has_shell:
+            child["parent"] = 0
+        children.append(child)
+
+    kind = "POLYHEDRALSURFACE Z" if has_shell else "MULTIPOLYGON Z"
+    wkt = f"{kind} ({', '.join(polygons)})"
+    return wkt, {"type": root.get("type"), "objectId": root_objectid, "children": children}
+
+async def patch_item(collection_id: str, objectid: str, root: dict, lod: str, envelope: list[float] | None = None,
     last_modification_date: datetime | None = None,
     updating_person: str | None = None,
     reason_for_update: str | None = None,
     creation_date: datetime | None = None,
     termination_date: datetime | None = None,
     properties: dict[str, Any] | None = None,
-    geometry_properties: list | None = None,
 ):
     pool = await get_pool()
 
@@ -562,22 +597,33 @@ async def patch_item(collection_id: str, objectid: str, geometry: dict, envelope
     update_feature = f"""
     UPDATE citydb.feature SET
         objectclass_id = COALESCE ($1, objectclass_id),
-        envelope = COALESCE(ST_3DMakeBox(ST_MakePoint($4,$5,$6), ST_MakePoint($7,$8,$9)), envelope,
-        last_modification_date = COALESCE ($10, last_modification_date),
-        updating_person = COALESCE ($11, updating_person),
-        reason_for_update = COALESCE ($12, reason_for_update),
-        creation_date = COALESCE ($13, creation_date),
-        termination_date = COALESCE ($14, termination_date)
+        envelope = COALESCE(ST_SetSRID(ST_3DMakeBox(ST_MakePoint($2,$3,$4), ST_MakePoint($5,$6,$7))::geometry, (SELECT srid FROM citydb.database_srs)), envelope),
+        last_modification_date = COALESCE ($8, last_modification_date),
+        updating_person = COALESCE ($9, updating_person),
+        reason_for_update = COALESCE ($10, reason_for_update),
+        creation_date = COALESCE ($11, creation_date),
+        termination_date = COALESCE ($12, termination_date)
 
-    WHERE objectid = $15
+    WHERE objectid = $13
     RETURNING id
         """
-    update_geometry = f"""
-        WITH deleted AS (
-        DELETE FROM citydb.geometry_data WHERE feature_id = $4
-        )
-        INSERT INTO citydb.geometry_data (geometry, implicit_geometry, geometry_properties, feature_id)
-        VALUES (ST_SetSRID(ST_GeomFromGeoJSON($1), (SELECT srid FROM citydb.database_srs)), $2, $3, $4)
+    
+    # to overwrite the correct LOD. because a feature might have multiple LODs.
+    find_geometry = """
+        SELECT gd.id, gd.geometry_properties
+        FROM citydb.feature f
+        JOIN citydb.property p       ON p.feature_id = f.id
+        JOIN citydb.geometry_data gd ON gd.id = p.val_geometry_id
+        WHERE f.objectid = $1
+            AND p.val_lod = $2
+    """
+
+    # overwrite in place: same row id, so texture mappings and the lodXSolid property row stay attached
+    update_geometry = """
+        UPDATE citydb.geometry_data
+        SET geometry = ST_GeomFromText($1, (SELECT srid FROM citydb.database_srs)),
+            geometry_properties = $2
+        WHERE id = $3
     """
 
     update_properties = f"""
@@ -599,30 +645,29 @@ async def patch_item(collection_id: str, objectid: str, geometry: dict, envelope
                 feature_row = await conn.fetchrow (
                     update_feature,
                     objectclass_id,
-                    None,  # identifier
-                    None,  # identifier_codespace
                     *(envelope or [None] * 6),
                     last_modification_date,
                     updating_person,
                     reason_for_update,
                     creation_date,
                     termination_date,
-                    objectid,  # for WHERE objectid = $15
+                    objectid,  # for WHERE objectid = $13
             )
                 if feature_row is None:
                     raise ValueError(f"Feature not found: {objectid}")
 
-                await conn.execute(
-                    update_geometry,
-                    str(geometry), 
-                    None, 
-                    json.dumps(geometry_properties) if geometry_properties else None, 
-                    feature_row["id"],)
+                geom_row = await conn.fetchrow(find_geometry, objectid, lod)
+                if geom_row is None:
+                    raise ValueError(f"No LOD {lod} geometry for {objectid}")
 
-                await conn.execute(
-                    delete_properties, 
-                    feature_row["id"])
-                
+                # root (type 9) and shell (type 6) ids aren't known by Blender, so they're kept from the DB
+                old_props = json.loads(geom_row["geometry_properties"])
+                root_objectid = old_props.get("objectId")
+                shell_objectid = next((c.get("objectId") for c in old_props.get("children", []) if c.get("type") == 6), None)
+
+                wkt, new_props = _build_geometry(root, root_objectid, shell_objectid)
+                await conn.execute(update_geometry, wkt, json.dumps(new_props), geom_row["id"])
+
                 rows = [(name, *_property_columns(value), feature_row["id"]) for name, value in (properties or {}).items()]
                 if rows:
                     await conn.executemany(update_properties, rows) 
@@ -651,13 +696,23 @@ async def delete_item(collection_id: str, objectid: str
     WHERE objectid = $1;
     """
 
+    # Not every 3DCityDB cascades: akishimadb has property->feature as NO ACTION (blocks the delete)
+    # and geometry_data->feature as SET NULL (would leave ownerless geometry). So remove them first.
+    # Their texture mappings and LOD property rows cascade from geometry_data.
+    delete_properties = """
+    DELETE FROM citydb.property
+    WHERE feature_id = $1
+    """
+
+    delete_geometry = """
+    DELETE FROM citydb.geometry_data
+    WHERE feature_id = $1
+    """
+
     delete_feature = f"""
     DELETE FROM citydb.feature
     WHERE id = $1
     """
-        
-    ### I don't need to write query for geometry_data and property tables
-    ### as I tried on the zurichdb, if a feature is deleted, all related information is also deleted.
 
     async with pool.acquire() as conn:
             async with conn.transaction():
@@ -669,8 +724,8 @@ async def delete_item(collection_id: str, objectid: str
                     if feature_row is None:
                         raise ValueError(f"Feature not found: {objectid}")
 
-                    await conn.execute(
-                    delete_feature,
-                    feature_row["id"],)
+                    await conn.execute(delete_properties, feature_row["id"])
+                    await conn.execute(delete_geometry, feature_row["id"])
+                    await conn.execute(delete_feature, feature_row["id"])
                 
 

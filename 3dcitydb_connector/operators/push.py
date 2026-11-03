@@ -95,6 +95,12 @@ class CITYDB_OT_replace_feature(bpy.types.Operator):
 
         obj = bpy.context.active_object # get what's on the scene
 
+        # REPLACE overwrites the feature this object was fetched from, not the one typed in the panel
+        if obj is None or obj.get("feature_id") is None:
+            self.report({"ERROR"}, "Select a fetched feature object (needs feature_id).")
+            return {"CANCELLED"}
+        feature_id = obj["feature_id"]
+
         mesh = world_mesh(obj, context.scene)
         if mesh is None:
             self.report({"ERROR"}, "No reference point in this scene: fetch a feature from this database first.")
@@ -109,12 +115,19 @@ class CITYDB_OT_replace_feature(bpy.types.Operator):
 
         geometry = mesh_to_fgjson(mesh, crs) #convert mesh to fg-json (key-value pairs) as a geometry variable
 
-        place = mesh_to_place(mesh, properties.feature_id, crs, obj.get("geometry_type", 9))
+        place = mesh_to_place(mesh, feature_id, crs, obj.get("geometry_type", 9))
 
         data_file = combined_fgjson(geometry, place, properties, crs)
+        # the object knows which feature it is; the panel may show another one
+        data_file["id"] = feature_id
+        data_file["feature"]["objectid"] = feature_id
 
-        api_client.replace_item(properties.server_url, properties.collection_id, properties.feature_id, data_file)
-        self.report({"INFO"}, "Feature replaced successfully.")
+        try:
+            api_client.replace_item(properties.server_url, properties.collection_id, feature_id, data_file)
+        except RuntimeError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Feature {feature_id} replaced successfully.")
         return {"FINISHED"}
     
 ### ASSIGNING PROPERTIES ###
@@ -136,6 +149,82 @@ class CityDB_OT_remove_propety(bpy.types.Operator):
     
 # Updating a Feature with its nested geometries (UPDATE)
 
+class CITYDB_OT_update_feature(bpy.types.Operator):
+    bl_idname = "citydb.update_feature"
+    bl_label = "Update Feature"
+
+    def execute(self, context):
+
+        obj = bpy.context.active_object
+
+        # UPDATE overwrites an existing feature's LOD, so the object must come from a fetch
+        if obj is None or obj.get("feature_id") is None or obj.get("lod") is None:
+            self.report({"ERROR"}, "Select a fetched feature object (needs feature_id and lod).")
+            return {"CANCELLED"}
+
+        # in Edit Mode attributes still point to the edit-mesh (BMesh); leaving it writes everything into obj.data
+        was_editing = obj.mode == "EDIT"
+        if was_editing:
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+        attr = obj.data.attributes.get("polygon_objectid")          # bpy: mesh attribute, or None
+        face_ids = [d.value.decode() for d in attr.data] if attr else None
+
+        mesh = world_mesh(obj, context.scene)
+
+        if was_editing:
+            bpy.ops.object.mode_set(mode="EDIT")
+
+        if mesh is None:
+            self.report({"ERROR"}, "No reference point in this scene: fetch a feature from this database first.")
+            return {"CANCELLED"}
+        if face_ids is not None and len(face_ids) != len(mesh["faces"]):
+            self.report({"ERROR"}, f"Face ids ({len(face_ids)}) don't match faces ({len(mesh['faces'])}).")
+            return {"CANCELLED"}
+        properties = bpy.context.scene.citydb 
+
+        # coordinates must go back in the CRS they came from; the server rejects any other
+        crs = obj.get("crs") or properties.crs
+        if not crs:
+            self.report({"ERROR"}, "Unknown database CRS: fetch a feature from this database first.")
+            return {"CANCELLED"}
+
+        geometry = mesh_to_fgjson(mesh, crs) #convert mesh to fg-json (key-value pairs) as a geometry variable
+
+        place = mesh_to_place(mesh, obj["feature_id"], crs, obj.get("geometry_type", 9), face_objectids=face_ids, lod=obj["lod"])
+
+        data_file = combined_fgjson(geometry, place, properties, crs)
+        # the object knows which feature it is; the panel may show another one
+        data_file["id"] = obj["feature_id"]
+        data_file["feature"]["objectid"] = obj["feature_id"]
+        # None keeps the stored envelope (panel value may belong to another feature) until it's recomputed on the server
+        data_file["feature"]["envelope"] = None
+
+        try:
+            api_client.update_item(properties.server_url, properties.collection_id, obj["feature_id"], data_file)
+        except RuntimeError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, "Feature updated successfully.")
+        return {"FINISHED"}
+    
+### ASSIGNING PROPERTIES ###
+class CityDB_OT_add_propety(bpy.types.Operator):
+    bl_idname = "citydb.add_property"
+    bl_label = "Add Property"
+
+    def execute(self,context):
+        context.scene.citydb.properties.add()
+        return {"FINISHED"}
+    
+class CityDB_OT_remove_propety(bpy.types.Operator):
+    bl_idname = "citydb.remove_property"
+    bl_label = "Remove Property"
+
+    def execute(self, context):
+        context.scene.citydb.properties.remove(context.scene.citydb.properties_index)
+        return {"FINISHED"}
+
 # Deleting a Feature (DELETE)
 
 class CITYDB_OT_delete_feature(bpy.types.Operator):
@@ -144,10 +233,19 @@ class CITYDB_OT_delete_feature(bpy.types.Operator):
 
     def execute(self, context):
 
-        props = bpy.context.active_object # get what's on the scene
+        props = context.scene.citydb      # server + collection come from the panel
+        obj = context.active_object       # the feature to delete comes from the selected object
 
-        api_client.delete_item(props.server_url, props.collection_id, props.feature_id, props)
-        self.report({"INFO"}, "Feature deleted successfully.")
+        if obj is None or obj.get("feature_id") is None:
+            self.report({"ERROR"}, "Select a fetched feature object (needs feature_id).")
+            return {"CANCELLED"}
+
+        try:
+            api_client.delete_item(props.server_url, props.collection_id, obj["feature_id"], {})
+        except RuntimeError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Feature {obj['feature_id']} deleted successfully.")
         return {"FINISHED"}
 
 
@@ -197,26 +295,19 @@ def combined_fgjson (geometry: dict, place: dict, properties: property, crs: str
     }
 
 
-
-### I WILL LOOK AT HERE LATER   
-"""
-# Updating a Feature (UPDATE)
-class CITYDB_OT_push_changes(bpy.types.Operator):
-    bl_idname = "citydb.push_changes"
-    bl_label = "Push Changes"
-
-    def execute(self, context):
-        self.report({"INFO"}, "Push not yet implemented on the backend")
-        return {"FINISHED"}
-
 def register():
-    bpy.utils.register_class(CITYDB_OT_push_changes)
+    bpy.utils.register_class(CITYDB_OT_update_feature)
+    bpy.utils.register_class(CITYDB_OT_replace_feature)
     bpy.utils.register_class(CITYDB_OT_add_feature)
     bpy.utils.register_class(CITYDB_OT_delete_feature)
+    bpy.utils.register_class(CityDB_OT_add_propety)
+    bpy.utils.register_class(CityDB_OT_remove_propety)
 
 def unregister():
+    bpy.utils.unregister_class(CityDB_OT_remove_propety)
+    bpy.utils.unregister_class(CityDB_OT_add_propety)
     bpy.utils.unregister_class(CITYDB_OT_delete_feature)
     bpy.utils.unregister_class(CITYDB_OT_add_feature)
-    bpy.utils.unregister_class(CITYDB_OT_push_changes)
+    bpy.utils.unregister_class(CITYDB_OT_replace_feature)
+    bpy.utils.unregister_class(CITYDB_OT_update_feature)
 
-"""

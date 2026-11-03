@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Query, Request, Response, HTTPException 
 from fastapi.responses import JSONResponse
-from app.operators.crud import create_feature, replace_feature, delete_feature
+from app.operators.crud import create_feature, replace_feature, update_feature, delete_feature
 from app.operators.read import get_feature, get_texture, get_collection
 from app.models.feature import Feature
 
@@ -67,7 +67,16 @@ async def replace_item(
     return await replace_feature(collection_id, feature, feature_id)
 
 
-### REPLACE (PUT) ####
+### UPDATE (PATCH) ####
+@router.patch("/collections/{collection_id}/items/{feature_id}")
+async def update_item(
+    collection_id:str,
+    feature_id:str,
+    feature: Feature,
+    request: Request,
+    response: Response,
+    ):
+    return await update_feature(collection_id, feature, feature_id)
 
 ### DELETE (DELETE) ####
 @router.delete("/collections/{collection_id}/items/{feature_id}")

@@ -30,7 +30,7 @@ GEOMETRY_TYPE = {
 }
 
 ### I re-unite each geometry (WKT leaf) with its geometry_properties.
-def _build_place(geometry_rows: list) -> dict:
+def _build_place(geometry_rows: list) -> dict | None:
 
     geometries = []
     appearance = []
@@ -39,7 +39,10 @@ def _build_place(geometry_rows: list) -> dict:
         tree = merge_geometry_tree(geo_row["properties"], rings)
         tree["lod"] = geo_row["lod"]
         tree["lod_name"] = geo_row["lod_name"]
-        tree["geometry_type"] = GEOMETRY_TYPE.get(tree.get("type"))
+        # root becomes a JSON-FG geometry; the citydb code is kept so push writes the same type back
+        tree["geometry_type"] = tree.get("type")
+        tree["type"] = GEOMETRY_TYPE.get(tree["geometry_type"])
+        tree["coordinates"] = _root_coordinates(tree)
         # appearance rows are keyed by ring objectid - hang each one on its polygon
         by_objectid = {}
         for entry in geo_row.get("appearance") or []:
@@ -48,16 +51,45 @@ def _build_place(geometry_rows: list) -> dict:
         geometries.append(tree)
         appearance.extend(e for entries in by_objectid.values() for e in entries)
 
-    polygons = []
-    for geom in geometries:
-        polygons.extend(_collect_polygon_coordinates(geom))
+    # JSON-FG allows no Polyhedron inside a GeometryCollection, so place is one geometry:
+    # the most detailed LOD. Every LOD stays in "geometries" (extension member, ignored by the schema).
+    if not geometries:
+        return None  # JSON-FG: no place geometry -> "place": null
+    primary = max(geometries, key=lambda g: g["lod"] if g["lod"] is not None else -1)
+    return {"type": primary["type"], "geometries": geometries,
+            "coordinates": primary["coordinates"], "appearance": appearance}
 
-    # LODs can differ in type (lod0 MultiPolygon, lod2 Polyhedron); one shared type or a collection
-    types = {g["geometry_type"] for g in geometries}
-    place_type = types.pop() if len(types) == 1 else "GeometryCollection"
+### JSON-FG coordinates of one root, nested by its type:
+### MultiPolygon = polygons, Polyhedron = shells > polygons, MultiPolyhedron = solids > shells > polygons.
+### citydb keeps children flat; a child points to its shell/solid by its index in "parent".
+def _root_coordinates(tree: dict) -> list | None:
+    code = tree["geometry_type"]
+    children = tree.get("children") or []
 
-    return {"type": place_type, "geometries": geometries,
-            "coordinates": [polygons], "appearance": appearance}
+    def polygons_under(k):
+        found = []
+        for child in children:
+            if child.get("coordinates") is None:
+                continue
+            p = child.get("parent")
+            while p is not None and p != k:
+                p = children[p].get("parent")
+            if p == k:
+                found.append(child["coordinates"])
+        return found
+
+    def parts_of(k):  # non-polygon children directly under k (None = under the root)
+        return [i for i, c in enumerate(children) if c.get("parent") == k and c.get("geometryIndex") is None]
+
+    if code == 5:
+        return tree.get("coordinates")
+    if code in (6, 8):
+        return _collect_polygon_coordinates(tree)
+    if code == 9:
+        return [polygons_under(shell) for shell in parts_of(None)] or [_collect_polygon_coordinates(tree)]
+    if code in (10, 11):
+        return [[polygons_under(shell) for shell in parts_of(solid)] for solid in parts_of(None)]
+    return None
 
 ### Hang appearance on each polygon leaf; a ring with none stays null.
 ### Entries also get the geometryIndex so Blender can address the face positionally.

@@ -82,6 +82,22 @@ def replace_item(server_url, collection_id, feature_id, feature_data):
 
 
 ### UPDATE ###
+def patch(url, payload, timeout=20):
+    data = json.dumps(payload).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "Python-urllib/3.x",
+    }
+    request = urllib.request.Request(url, data=data, headers=headers, method="PATCH")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8')}") from e
+
+def update_item(server_url, collection_id, feature_id, feature_data):
+    url = f"{server_url}/collections/{collection_id}/items/{feature_id}"
+    return patch(url, feature_data)
 
 ### DELETE ###
 def delete(url, payload, timeout=10):
