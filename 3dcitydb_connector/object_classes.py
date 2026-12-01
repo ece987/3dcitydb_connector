@@ -120,3 +120,27 @@ OBJECT_CLASSES = [
     (1503, "WaterGroundSurface", False),
     (1600, "CityFurniture", False),
 ]
+
+### Surface classes the user can tag faces with (Create / Replace), per feature class: the 17 thematic surface classes
+# of 3DCityDB, grouped by the CityGML module they belong to.
+#   construction (con): buildings, bridges, tunnels (+ their parts) and other constructions
+#   transportation (tran): roads, railways, tracks, squares, waterways (+ sections, intersections)
+#   water (wtr): water bodies
+#   closure / generic surfaces: every feature that is a space (all of the above + generic spaces, furniture, vegetation)
+#   LandUse (itself a surface), ReliefFeature and CityObjectGroup have no surfaces to tag
+CONSTRUCTION_SURFACES = [709, 712, 710, 716, 714, 711, 713, 715, 719, 718]
+TRANSPORTATION_SURFACES = [613, 612, 614, 615]
+WATER_SURFACES = [1502, 1503]
+COMMON_SURFACES = [15, 203]
+
+SURFACE_CLASSES = {
+    **{oc: CONSTRUCTION_SURFACES + COMMON_SURFACES for oc in (701, 801, 802, 901, 902, 1001, 1002)},
+    **{oc: TRANSPORTATION_SURFACES + COMMON_SURFACES for oc in (601, 602, 603, 604, 605, 606, 607)},
+    1500: WATER_SURFACES + COMMON_SURFACES,
+    **{oc: COMMON_SURFACES for oc in (200, 201, 202, 1301, 1302, 1600)},
+    **{oc: [] for oc in (300, 500, 1200)},
+}
+
+def surface_classes(objectclass_id):
+    # unknown / not yet chosen class: the construction surfaces (a new feature is usually a building)
+    return SURFACE_CLASSES.get(int(objectclass_id or 0), CONSTRUCTION_SURFACES + COMMON_SURFACES)

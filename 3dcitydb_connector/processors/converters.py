@@ -1,7 +1,15 @@
 ### We define the logic of geometry converter FG-JSON <-> MESH DATA (serialization)
 
+import json
 import uuid
 from typing import Any
+
+### Blender stores the CRS as text; a compound CRS (JSON-FG array) is kept as its JSON text, e.g. '["…/3946", "…/5720"]'
+def crs_to_text(crs) -> str:
+    return json.dumps(crs) if isinstance(crs, list) else (crs or "")
+
+def crs_from_text(text: str):
+    return json.loads(text) if text and text.startswith("[") else text
 
 def _collect_polyhedron_rings(node: dict) -> list:
     children = node.get("children")
@@ -13,7 +21,8 @@ def _collect_polyhedron_rings(node: dict) -> list:
     coordinates = node.get("coordinates")
     appearance_entry = _pick_appearance(node.get("appearance"))
     objectid = node.get("objectId") or node.get("objectid")
-    if coordinates:
+    # only polygons (rings of points) become faces; lines and points are skipped
+    if coordinates and coordinates[0] and isinstance(coordinates[0], list) and isinstance(coordinates[0][0], list):
         return [(coordinates[0], appearance_entry, objectid)]  # outer ring only
     return []
 
@@ -28,8 +37,11 @@ GEOMETRY_TYPE = {
 
 # face_objectids: one stored polygon id per face (UPDATE), aligned with mesh_data["faces"]; None = invent ids (CREATE/REPLACE)
 # lod: written on the root so the backend knows which geometry row to overwrite
-def mesh_to_place(mesh_data: dict, feature_id: str, crs: str, geometry_type: int = 9,
-                  face_objectids: list[str | None] | None = None, lod: int | None = None) -> dict:
+# face_textures: per textured face a dict {uvs, tex_image_id | image_uri + mime_type (+ image_data)}, else None
+# face_classes: per face the surface class tagged in Blender (e.g. 709 WallSurface), 0 = none (CREATE)
+def mesh_to_place(mesh_data: dict, feature_id: str, geometry_type: int = 9,
+                  face_objectids: list[str | None] | None = None, lod: int | None = None,
+                  face_textures: list | None = None, face_classes: list[int] | None = None) -> dict:
 
     vertices = mesh_data["vertices"]
     faces = mesh_data["faces"]
@@ -56,7 +68,17 @@ def mesh_to_place(mesh_data: dict, feature_id: str, crs: str, geometry_type: int
             if not objectid or objectid in seen:
                 objectid = f"face_{uuid.uuid4()}"
             seen.add(objectid)
-        leaves.append({"type": 5, "objectid": objectid, "geometryIndex": i, "coordinates": [ring]})
+        leaf = {"type": 5, "objectid": objectid, "geometryIndex": i, "coordinates": [ring]}
+        if face_objectids and face_objectids[i] and face_objectids[i] != objectid:
+            leaf["split_from"] = face_objectids[i]  # piece of a stored face (subdivide, extrude): server adds it to that face's surface
+        if face_textures and face_textures[i]:
+            texture = dict(face_textures[i])
+            uvs = texture.pop("uvs")
+            # same shape as a fetched appearance entry; the UV ring is closed like the coordinate ring
+            leaf["appearance"] = [{**texture, "texture_mapping": [uvs + [uvs[0]]]}]
+        if face_classes and face_classes[i]:
+            leaf["objectclass_id"] = face_classes[i]  # the server makes this face part of a child surface
+        leaves.append(leaf)
 
     # only a Solid wraps its polygons in a shell (6); surfaces hold them directly
     if geometry_type == 9:
@@ -66,10 +88,15 @@ def mesh_to_place(mesh_data: dict, feature_id: str, crs: str, geometry_type: int
     if lod is not None:
         root["lod"] = lod
 
+    # JSON-FG geometry for validators and other clients (the server reads "geometries"):
+    # a Polyhedron is one shell of polygons, a MultiPolygon the polygons themselves.
+    # No coordRefSys here: JSON-FG allows it only on the root object (/req/core/same-crs A).
+    place_type = GEOMETRY_TYPE.get(geometry_type, "Polyhedron")
+    polygons = [leaf["coordinates"] for leaf in leaves]
     return {
-        "type": GEOMETRY_TYPE.get(geometry_type, "Polyhedron"),
+        "type": place_type,
+        "coordinates": [polygons] if place_type == "Polyhedron" else polygons,
         "geometries": [root],
-        "coordRefSys": crs
     }
 
 ### A ring can carry several appearance entries (front/back, themes); Blender shows one.
@@ -116,28 +143,6 @@ def fgjson_to_mesh(fgjson_geometry: dict[str, Any], origin: list[float] | None =
 
     return _build_mesh_data(polygons, origin)
 
-def mesh_to_fgjson(mesh_data: dict, crs: str) -> dict:
-    vertices = mesh_data["vertices"]
-    faces = mesh_data["faces"]
-    origin = mesh_data["origin"]
-
-    polygons = []
-    for face in faces:
-        # add origin back to each vertex (reverse the origin subtraction)
-        ring = [
-            [vertices[i][0] + origin[0],
-             vertices[i][1] + origin[1],
-             vertices[i][2] + origin[2]]
-            for i in face
-        ]
-        ring.append(ring[0])  # close the ring (GeoJSON convention)
-        polygons.append([ring])
-
-    return {
-        "type": "MultiPolygon", # based o fgjson this should be Polyhedral or Multipolygon
-        "coordinates": polygons,
-        "coordRefSys": crs
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -207,7 +212,7 @@ def _face_appearance(entry: dict | None) -> dict | None:
         return None
     uvs = None
     mapping = entry.get("texture_mapping")
-    if mapping:
+    if mapping and mapping[0]:  # broken source data can have an empty UV ring: the face stays untextured
         ring_uvs = mapping[0]  # outer ring only, matching the coordinates
         uvs = ring_uvs[:-1] if ring_uvs[0] == ring_uvs[-1] else ring_uvs
     return {

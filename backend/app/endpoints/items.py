@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Query, Request, Response, HTTPException 
+import uuid
+from fastapi import APIRouter, Query, Request, Response, HTTPException
 from fastapi.responses import JSONResponse
 from app.operators.crud import create_feature, replace_feature, update_feature, delete_feature
 from app.operators.read import get_feature, get_texture, get_collection
@@ -25,7 +26,11 @@ async def get_items(
     parsed_bbox = [float(x) for x in bbox.split(",")] if bbox else None
     base_url = str(request.base_url).rstrip("/")
     result = await get_collection(collection_id, parsed_bbox, limit, offset, base_url)
-    return result.model_dump()
+    body = result.model_dump()
+    for feature in body["features"]:
+        # JSON-FG schema: inside a collection these two only exist on the root (the collection)
+        del feature["conformsTo"], feature["coordRefSys"]
+    return body
 
 @router.get("/textures/{tex_image_id}")
 async def get_texture_image(
@@ -41,10 +46,26 @@ async def get_item(
     collection_id: str,
     feature_id: str
 ):
-    result = await get_feature(collection_id, feature_id)
-    return result.model_dump() if result else None
+    result = await get_feature(collection_id, feature_id)  # unknown id -> NotFound -> 404
+    return result.model_dump()
 
 #### CREATE (POST) ####
+# OGC API Features Part 4: success = 201 Created + a Location header pointing at the new feature (Req 6A/6B)
+async def _created(collection_id: str, feature: Feature, feature_id: str, request: Request, response: Response):
+    result = await create_feature(collection_id, feature, feature_id)
+    response.status_code = 201
+    response.headers["Location"] = f"{str(request.base_url).rstrip('/')}/collections/{collection_id}/items/{feature_id}"
+    return result
+
+# the standard's path: POST to the items endpoint (Req 2); the id comes from the body, or the server assigns one
+# when it is empty (Req 5 / Permission 3)
+@router.post("/collections/{collection_id}/items")
+async def post_items(collection_id: str, feature: Feature, request: Request, response: Response):
+    if not feature.id.strip():
+        feature.id = feature.feature.objectid = f"feature_{uuid.uuid4()}"
+    return await _created(collection_id, feature, feature.id, request, response)
+
+# the Blender client's path: the id is chosen by the client and given in the URL
 @router.post("/collections/{collection_id}/items/{feature_id}")
 async def post_item(
     collection_id: str,
@@ -53,7 +74,7 @@ async def post_item(
     request: Request,
     response : Response,
     ):
-    return await create_feature(collection_id, feature)
+    return await _created(collection_id, feature, feature_id, request, response)
 
 ### REPLACE (PUT) ####
 @router.put("/collections/{collection_id}/items/{feature_id}")
@@ -87,3 +108,12 @@ async def delete_item(
     response: Response,
     ):
     return await delete_feature(collection_id, feature_id)
+
+### OPTIONS: which methods each endpoint supports (Part 4 Req 17A: PATCH must be declared here) ####
+@router.options("/collections/{collection_id}/items")
+async def options_items(collection_id: str):
+    return Response(status_code=204, headers={"Allow": "GET, POST, OPTIONS"})
+
+@router.options("/collections/{collection_id}/items/{feature_id}")
+async def options_item(collection_id: str, feature_id: str):
+    return Response(status_code=204, headers={"Allow": "GET, POST, PUT, PATCH, DELETE, OPTIONS"})

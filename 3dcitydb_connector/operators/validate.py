@@ -11,6 +11,7 @@ class CITYDB_OT_confirm_geometry(bpy.types.Operator):
 
     def execute(self, context):
         obj = context.active_object
+        context.scene["citydb_geometry_ok"] = False  # push.py warns before pushing while this is False
         if obj is None or obj.type != "MESH":
             self.report({"ERROR"}, "No active mesh object selected")
             return {"CANCELLED"}
@@ -21,6 +22,7 @@ class CITYDB_OT_confirm_geometry(bpy.types.Operator):
             return {"CANCELLED"}
 
         self.report({"INFO"}, f"Geometry OK: '{obj.name}' has {len(mesh.vertices)} vertices, {len(mesh.polygons)} faces")
+        context.scene["citydb_geometry_ok"] = True
         return {"FINISHED"}
 
 
@@ -30,6 +32,7 @@ class CITYDB_OT_confirm_properties(bpy.types.Operator):
 
     def execute(self, context):
         props = context.scene.citydb
+        context.scene["citydb_properties_ok"] = False  # push.py warns before pushing while this is False
         missing = []
         if not props.server_url.strip():
             missing.append("Server URL")
@@ -43,6 +46,7 @@ class CITYDB_OT_confirm_properties(bpy.types.Operator):
             return {"CANCELLED"}
 
         self.report({"INFO"}, f"Properties OK: Feature ID '{props.feature_id}', {len(props.properties)} thematic properties set")
+        context.scene["citydb_properties_ok"] = True
         return {"FINISHED"}
 
 

@@ -16,7 +16,7 @@ def _extent(bbox: list[float] | None) -> dict | None:
 @router.get("/collections")
 async def list_collections(request: Request):
     base = str(request.base_url).rstrip("/")
-    present = set(await fetch_avaliable_objectclasses())
+    present = await fetch_avaliable_objectclasses()  # {objectclass_id: is_toplevel}
 
     collections = []
     for cid, info in COLLECTIONS.items():
@@ -26,6 +26,7 @@ async def list_collections(request: Request):
         entry = {
             "id": cid,
             "title": info["name"],
+            "isTopLevel": present[info["objectclass_id"]],  # False for parts of other features (WallSurface, ...)
             "links": [{"rel": "items", "type": "application/geo+json", "href": f"{base}/collections/{cid}/items"}]
         }
 
@@ -45,6 +46,8 @@ async def get_collection(collection_id: str, request: Request):
     result = {
         "id": collection_id,
         "title": "LoD1 Buildings",
+        # 3DCityDB class of its features (also for a collection with no data yet); Blender picks the taggable surfaces by it
+        "objectclassId": COLLECTIONS.get(collection_id, {}).get("objectclass_id"),
         "links": [
             {"rel": "self", "type": "application/json", "title": "This collection", "href": f"{base}/collections/{collection_id}"},
             {"rel": "items", "type": "application/geo+json", "title": "Items", "href": f"{base}/collections/{collection_id}/items"},

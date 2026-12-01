@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- Opened by the addon's map buttons. The addon fills in EXTENT = the collection's data area (WGS84) and MODE:
+     AREA  = drag a rectangle: the features to fetch (to update / replace them)
+     POINT = click one spot: where a new feature goes; gives "lon,lat" (the addon fetches the 100 m around it)
+     The page shows the bbox to copy into the BBox field in Blender. -->
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pick Area</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+  <style>
+    html, body, #map { height: 100%; margin: 0; font-family: sans-serif; }
+    #box { position: absolute; top: 10px; right: 10px; z-index: 1000; background: #fff; padding: 12px;
+           border-radius: 6px; box-shadow: 0 1px 4px #0004; width: 300px; }
+    #bbox { width: 100%; font-family: monospace; margin: 8px 0; }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+<div id="box">
+  <div id="help"></div>
+  <small>Scroll to zoom &middot; hold Space and drag to move the map</small>
+  <input id="bbox" readonly placeholder="no area picked yet">
+  <button id="copy" disabled>Copy</button> <span id="msg"></span>
+</div>
+<script>
+  const EXTENT = /*EXTENT*/null;  // [minLon, minLat, maxLon, maxLat]
+  const MODE = /*MODE*/'AREA';     // 'AREA' or 'POINT'
+  document.getElementById('help').innerHTML = MODE === 'POINT'
+    ? '<b>Where should the new feature go?</b><br>Click one spot inside the blue data area.<br>'
+    : '<b>Pick an area</b><br>Drag a rectangle inside the blue data area<br>(the features to update or replace).<br>';
+  const data = L.latLngBounds([EXTENT[1], EXTENT[0]], [EXTENT[3], EXTENT[2]]);
+  const bboxField = document.getElementById('bbox'), copyButton = document.getElementById('copy');
+  const msg = text => document.getElementById('msg').textContent = text;
+
+  // the map opens on the data area and can't be panned far away from it
+  const map = L.map('map', { maxBounds: data.pad(0.5), maxBoundsViscosity: 1 }).fitBounds(data);
+  map.setMinZoom(map.getZoom() - 1);
+  // Esri street map: works without an API key from a local file (OSM blocks those, CARTO needs a key)
+  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+              { attribution: 'Tiles &copy; Esri', maxZoom: 19 }).addTo(map);
+  L.rectangle(data, { color: '#2563eb', weight: 2, fill: false }).addTo(map);
+
+  // drag draws the rectangle (like selecting files on the desktop); hold Space and drag to move the map
+  map.dragging.disable();
+  map.boxZoom.disable();
+  document.addEventListener('keydown', e => { if (e.code === 'Space') map.dragging.enable(); });
+  document.addEventListener('keyup', e => { if (e.code === 'Space') map.dragging.disable(); });
+
+  let start = null, picked = null;
+  map.on('mousedown', e => {
+    if (map.dragging.enabled()) return;  // Space held: moving the map, not drawing
+    start = e.latlng;
+    if (picked) picked.remove();
+    // POINT: a dot where the new feature goes (the 100 m around it is fetched, but not drawn)
+    picked = MODE === 'POINT'
+      ? L.circleMarker(start, { radius: 7, color: '#fff', weight: 2, fillColor: '#dc2626', fillOpacity: 1 }).addTo(map)
+      : L.rectangle([start, start], { color: '#dc2626' }).addTo(map);
+  });
+  map.on('mousemove', e => { if (start && MODE === 'AREA') picked.setBounds(L.latLngBounds(start, e.latlng)); });
+  map.on('mouseup', e => {
+    if (!start) return;
+    let area = L.latLngBounds(start, e.latlng);
+    start = null;
+    const click = area.getNorth() === area.getSouth() && area.getEast() === area.getWest();
+    if (MODE === 'POINT') {
+      // one spot -> the 100 m square around it (50 m in metres -> degrees; longitude degrees shrink with cos(lat))
+      const c = e.latlng, dLat = 50 / 111320, dLon = dLat / Math.cos(c.lat * Math.PI / 180);
+      picked.setLatLng(c);  // a small drag moves the dot to where the mouse was released
+      area = L.latLngBounds([c.lat - dLat, c.lng - dLon], [c.lat + dLat, c.lng + dLon]);
+    }
+    if (!area.intersects(data) || (MODE === 'AREA' && (click || area.getNorth() === area.getSouth()))) {
+      picked.remove();
+      msg(MODE === 'POINT' ? 'click inside the data area' : 'drag a rectangle inside the data area');
+      return;
+    }
+    // keep only the part inside the data area
+    const south = Math.max(area.getSouth(), data.getSouth()), west = Math.max(area.getWest(), data.getWest());
+    const north = Math.min(area.getNorth(), data.getNorth()), east = Math.min(area.getEast(), data.getEast());
+    if (MODE === 'AREA') picked.setBounds([[south, west], [north, east]]);
+    // POINT gives only the spot "lon,lat": the addon fetches the 100 m around it and puts the new mesh on it
+    bboxField.value = (MODE === 'POINT' ? [e.latlng.lng, e.latlng.lat] : [west, south, east, north])
+      .map(v => v.toFixed(7)).join(',');
+    copyButton.disabled = false;
+    msg('');
+  });
+
+  copyButton.onclick = () => {
+    bboxField.select();
+    document.execCommand('copy');
+    msg('copied: paste it into the BBox field in Blender');
+  };
+</script>
+</body>
+</html>

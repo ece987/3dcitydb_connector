@@ -1,7 +1,8 @@
 import json
-from app.database.queries import fetch_item, fetch_collection, fetch_collection_count, fetch_texture
+from datetime import timezone
+from app.database.queries import fetch_item, fetch_collection, fetch_collection_count, fetch_texture, NotFound
 from app.models.feature import Feature, FeatureCollection
-from app.processors.converter import geometry_to_wgs84, polygons_of, merge_geometry_tree, _collect_polygon_coordinates
+from app.processors.converter import geometry_to_wgs84, polygons_of, merge_geometry_tree, _collect_polygon_coordinates, valid_polygons
 from app.models.collection import COLLECTIONS
 from app.database.connection import get_srid, crs_uri
 
@@ -21,8 +22,13 @@ OBJECTCLASS_TO_NAME = {c["objectclass_id"]: c["name"] for c in COLLECTIONS.value
 
 # root "type" code of citydb.geometry_properties -> JSON-FG geometry type
 GEOMETRY_TYPE = {
+    1: "Point",
+    2: "MultiPoint",
+    3: "LineString",
+    4: "MultiLineString",   # MultiCurve, e.g. lod0MultiCurve
     5: "Polygon",
     6: "MultiPolygon",      # CompositeSurface
+    7: "MultiPolygon",      # TriangulatedSurface (TIN): triangles are polygons
     8: "MultiPolygon",      # MultiSurface
     9: "Polyhedron",        # Solid
     10: "MultiPolyhedron",  # CompositeSolid
@@ -76,17 +82,19 @@ def _root_coordinates(tree: dict) -> list | None:
                 p = children[p].get("parent")
             if p == k:
                 found.append(child["coordinates"])
-        return found
+        return valid_polygons(found)
 
     def parts_of(k):  # non-polygon children directly under k (None = under the root)
         return [i for i, c in enumerate(children) if c.get("parent") == k and c.get("geometryIndex") is None]
 
-    if code == 5:
+    if code in (1, 3, 5):  # single point / line / polygon
         return tree.get("coordinates")
-    if code in (6, 8):
+    if code in (2, 4):  # collections of points / lines
         return _collect_polygon_coordinates(tree)
+    if code in (6, 7, 8):  # collections of polygons (broken ones left out, see valid_polygons)
+        return valid_polygons(_collect_polygon_coordinates(tree))
     if code == 9:
-        return [polygons_under(shell) for shell in parts_of(None)] or [_collect_polygon_coordinates(tree)]
+        return [polygons_under(shell) for shell in parts_of(None)] or [valid_polygons(_collect_polygon_coordinates(tree))]
     if code in (10, 11):
         return [[polygons_under(shell) for shell in parts_of(solid)] for solid in parts_of(None)]
     return None
@@ -104,18 +112,34 @@ def _attach_appearance(node: dict, by_objectid: dict) -> None:
     for child in node.get("children") or []:
         _attach_appearance(child, by_objectid)
 
+### A feature without own geometry (shape stored in its child surfaces) would get "geometry": null,
+### which GeoJSON clients like QGIS can't draw. Its place already holds those child polygons:
+### flatten them into one MultiPolygon (a copy; place itself is not changed).
+def _place_polygons(place: dict | None) -> dict | None:
+    depth = {"MultiPolygon": 0, "Polyhedron": 1, "MultiPolyhedron": 2}.get(place["type"]) if place else None
+    if depth is None or not place.get("coordinates"):
+        return None
+    polygons = place["coordinates"]
+    for _ in range(depth):  # Polyhedron: shells > polygons; MultiPolyhedron: solids > shells > polygons
+        polygons = [p for part in polygons for p in part]
+    return {"type": "MultiPolygon", "coordinates": polygons} if polygons else None
+
 ### Sub-features related via property.val_feature_id (depth 0 is the feature itself, skip it).
-### link is left unset for now.
+### role = property.name, relation_type = property.val_relation_type, parent = the feature holding that property.
+### link is left unset for now (not part of the 3DCityDB schema).
 def _build_topological(hierarchy: list) -> list[dict]:
     return [
-        {"type": h["classname"], "objectid": h["objectid"], "link": None}
+        {"type": h["classname"], "objectid": h["objectid"], "role": h["role"],
+         "relation_type": h["relation_type"], "parent_objectid": h["parent_objectid"], "link": None}
         for h in hierarchy
         if h["depth"] > 0
     ]
 
 ### Shared row -> Feature assembly, used by both single-item and collection fetches ##
 def _feature_from_row(row: dict, srid: int) -> Feature:
-    geometry = row["geometry"] if isinstance(row["geometry"], dict) else json.loads(row["geometry"])
+    geometry = row["geometry"]  # NULL when the feature has no geometry of its own
+    if isinstance(geometry, str):
+        geometry = json.loads(geometry)
     geometry_rows = row["geometry_rows"] if isinstance(row["geometry_rows"], list) else json.loads(row["geometry_rows"] or "[]")
     # fetch_collection rows don't compute a hierarchy at all - only fetch_item does
     hierarchy = row.get("hierarchy") or []
@@ -134,25 +158,27 @@ def _feature_from_row(row: dict, srid: int) -> Feature:
         address = json.loads(address)
 
     def _ts(key):
-        return str(row[key]) if row.get(key) else None
+        # JSON-FG timestamps are UTC with "Z", e.g. 2024-03-01T10:00:00Z (schema pattern in time.json)
+        return row[key].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if row.get(key) else None
 
     # valid_from/valid_to are real-world validity -> JSON-FG "time"; open ends are ".."
     valid_from, valid_to = _ts("valid_from"), _ts("valid_to")
     time = {"interval": [valid_from or "..", valid_to or ".."]} if (valid_from or valid_to) else None
 
+    place = _build_place(geometry_rows)
+    geometry = geometry or _place_polygons(place)  # no own geometry -> WGS84 shape from the child polygons
+
     return Feature(
         id=row["gmlid"],
         conformsTo=CONFORMS_TO,
         coordRefSys=crs_uri(srid),
-        featureType=OBJECTCLASS_TO_NAME.get(row["objectclass_id"]),
-        geometry=geometry_to_wgs84(geometry, srid),
+        featureType=OBJECTCLASS_TO_NAME.get(row["objectclass_id"]) or row["classname"],  # unknown (ADE) class: 3DCityDB's own name
+        geometry=geometry_to_wgs84(geometry, srid) if geometry else None,
+        # citydb.feature columns
         feature={
             "objectid": row["gmlid"],
             "envelope": envelope,
             "objectclass_id": row["objectclass_id"],
-        },
-        time=time,
-        metadata={
             "identifier": row.get("identifier"),
             "identifier_codespace": row.get("identifier_codespace"),
             "lineage": row.get("lineage"),
@@ -162,18 +188,30 @@ def _feature_from_row(row: dict, srid: int) -> Feature:
             "creation_date": _ts("creation_date"),
             "termination_date": _ts("termination_date"),
         },
-        place=_build_place(geometry_rows),
+        time=time,
+        # 3DCityDB metadata schema (CRS, class, namespace, ADE) + the change log of this feature
+        metadata={**_json(row.get("db_metadata"), {}), "log": _json(row.get("log"), [])},
+        place=place,
         topological=_build_topological(hierarchy),
+        # only a single fetch computes these; none found -> null
+        object_to_object=[{"relation": r["relation"], "type": r["classname"], "objectid": r["objectid"]}
+                          for r in row.get("object_relations") or []] or None,
         properties=properties,
         address=address,
     )
+
+# asyncpg returns json columns as text; NULL (no rows) -> the empty default
+def _json(value, empty):
+    if isinstance(value, str):
+        value = json.loads(value)
+    return value or empty
 
 ## For a Single Feature ##
 async def get_feature(collection_id: str, object_id : str):
     row = await fetch_item(collection_id, object_id) #db response directly lands here as geojson
 
     if row is None:
-        return None
+        raise NotFound(f"Feature not found: {object_id}")
 
     return _feature_from_row(row, await get_srid())
 
@@ -189,7 +227,7 @@ async def get_collection(collection_id: str, bbox=None, limit: int = 1000, offse
 
     collection = COLLECTIONS.get(collection_id)
     if collection is None:
-        raise ValueError(f"Unknown Collection: {collection_id}")
+        raise NotFound(f"Unknown collection: {collection_id}")
 
     rows = await fetch_collection(collection_id, bbox, limit, offset)
     number_matched = await fetch_collection_count(collection_id, bbox)
@@ -204,6 +242,8 @@ async def get_collection(collection_id: str, bbox=None, limit: int = 1000, offse
             continue
 
     return FeatureCollection(
+        conformsTo=CONFORMS_TO,
+        coordRefSys=crs_uri(srid),
         features=features,
         numberReturned=len(features),
         numberMatched=number_matched,

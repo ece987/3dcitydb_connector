@@ -33,6 +33,9 @@ def get_texture_material(image):
         return bpy.data.materials[name]
 
     mat = bpy.data.materials.new(name)
+    mat["tex_image_id"] = image["tex_image_id"]  # UPDATE reads it to write the face's UVs back to this image
+    if mat.node_tree is None:                     # Blender 4.x: new materials have no nodes until use_nodes is on
+        mat.use_nodes = True
     nodes = mat.node_tree.nodes
 
     bsdf = nodes["Principled BSDF"]            # every new material already has this node

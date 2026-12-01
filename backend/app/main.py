@@ -6,10 +6,22 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from app.endpoints import collections, items, conformance
 from app.config import settings
+from app.database.queries import NotFound, ensure_log_table
 
 app = FastAPI(title="3DCityDB OGC API")
+
+# the change-log table Blender's pushes are written to (created once, if missing)
+@app.on_event("startup")
+async def startup():
+    await ensure_log_table()
+
+# every "doesn't exist" error (collection, feature, LOD) answers 404 instead of crashing with 500
+@app.exception_handler(NotFound)
+async def not_found(request: Request, exc: NotFound):
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
 
 app.include_router(collections.router)
 app.include_router(items.router)

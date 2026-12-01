@@ -45,7 +45,8 @@ class CITYDB_PT_main_panel(bpy.types.Panel):
 
         # Collection
         layout.label(text="2 · Collection")
-        layout.prop(props, "collection_id", text="")
+        # searchable dropdown of the collections Connect found; still a text field, so typing a name works too
+        layout.prop_search(props, "collection_id", props, "collections", text="")
 
         layout.separator()
 
@@ -57,6 +58,12 @@ class CITYDB_PT_main_panel(bpy.types.Panel):
 
         # Fetch (GET)
         layout.label(text="4 · Fetch") #renders the button
+
+        # collection fetch (Feature field empty): everything inside this area
+        row = layout.row(align=True)
+        row.prop(props, "bbox", text="BBox")
+        row.operator("citydb.pick_bbox", text="", icon="SELECT_SET").mode = "AREA"  # drag a rectangle
+        layout.prop(props, "all_types")
         layout.operator("citydb.fetch_geometry", text="Fetch Feature", icon="IMPORT") #citydb.fetch_geometry is the bl_idname. So blender triggers button action
 
         # LOD switch for the feature in the Feature field, always drawn;
@@ -83,8 +90,17 @@ class CITYDB_PT_main_panel(bpy.types.Panel):
         layout.separator()
 
         # Actions
+        # CRUD order (Read = Fetch above): Create, Update, Replace (a full update), Delete
+        # options for Create on their own row, so the Create button has the same width as the other actions
+        # tag selected faces (Edit Mode) with a surface class: Create stores them as WallSurface, RoofSurface, ...
+        row = layout.row(align=True)
+        row.prop(props, "face_class", text="Surface")
+        row.operator("citydb.tag_faces", text="Tag Faces", icon="FACESEL")
+        row = layout.row(align=True)
+        row.prop(props, "create_lod", text="New LOD")  # LOD the new geometry is stored as
+        row.operator("citydb.pick_bbox", text="", icon="WORLD").mode = "POINT"  # click where it goes
+        layout.operator("citydb.add_feature", text="Create Feature", icon="ADD")
         layout.operator("citydb.update_feature", text="Update Feature", icon="FILE_TICK")
-        layout.operator("citydb.add_feature", text="Add New Feature", icon="ADD")
         layout.operator("citydb.replace_feature", text="Replace Feature", icon="FILE_REFRESH")
         layout.operator("citydb.delete_feature", text="Delete Feature", icon="TRASH")
 
@@ -109,12 +125,22 @@ class CITYDB_PT_feature_menu(bpy.types.Panel):
         box = layout.box()
         box.prop(props, "feature_id")
         box.prop(props, "objectclass_id")
-        box.prop(props, "envelope")
-        box.prop(props, "last_modification_date")
+        col = box.column()
+        col.enabled = False  # read-only: computed from the mesh on every push (and by the server)
+        col.prop(props, "envelope")
+
+        # citydb.feature columns - editable: sent with the next push
+        box = layout.box()
         box.prop(props, "updating_person")
         box.prop(props, "reason_for_update")
-        box.prop(props, "creation_date")
         box.prop(props, "termination_date")
+
+        # citydb.feature columns - read-only: set by the database / server (last modification = time of the push)
+        box = layout.box()
+        box.enabled = False
+        for name in ("last_modification_date", "creation_date", "identifier", "identifier_codespace",
+                     "lineage", "valid_from", "valid_to"):
+            box.prop(props, name)
 
 
 class CITYDB_PT_properties_menu(bpy.types.Panel):
@@ -179,6 +205,37 @@ class CITYDB_PT_topology_menu(bpy.types.Panel):
         )
 
 
+# JSON-FG "metadata" = 3DCityDB's metadata schema (database_srs, objectclass, namespace, ade) + the change log
+class CITYDB_PT_metadata_menu(bpy.types.Panel):
+    bl_label = "Metadata"
+    bl_idname = "CITYDB_PT_metadata_menu"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "3DCityDB"
+    bl_parent_id = "CITYDB_PT_main_panel"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        self.layout.label(text="", icon="TIME")
+
+    def draw(self, context):
+        layout = self.layout
+        props = context.scene.citydb
+
+        box = layout.box()
+        box.enabled = False  # read-only: comes from the database
+        for name in ("srid", "srs_name", "objectclass_name", "is_toplevel", "namespace", "ade"):
+            box.prop(props, name)
+
+        # change log of the feature (citydb.blender_log): the last lines here, all of them in the downloaded file
+        log = list(context.scene.get("citydb_log", []))
+        box = layout.box()
+        box.label(text=f"Change log ({sum(not l.startswith(' ') for l in log)} entries)", icon="TEXT")
+        for line in log[-12:]:
+            box.label(text=line)
+        box.operator("citydb.download_log", icon="EXPORT")
+
+
 def register():
     bpy.utils.register_class(CITYDB_PT_main_panel)
     bpy.utils.register_class(CITYDB_UL_properties)
@@ -186,9 +243,11 @@ def register():
     bpy.utils.register_class(CITYDB_PT_feature_menu)
     bpy.utils.register_class(CITYDB_PT_properties_menu)
     bpy.utils.register_class(CITYDB_PT_topology_menu)
+    bpy.utils.register_class(CITYDB_PT_metadata_menu)  # registered last = drawn at the bottom
 
 
 def unregister():
+    bpy.utils.unregister_class(CITYDB_PT_metadata_menu)
     bpy.utils.unregister_class(CITYDB_PT_topology_menu)
     bpy.utils.unregister_class(CITYDB_PT_properties_menu)
     bpy.utils.unregister_class(CITYDB_PT_feature_menu)

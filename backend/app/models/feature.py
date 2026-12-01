@@ -12,10 +12,19 @@ class Time(BaseModel):
     timestamp: str | None = None
     interval: list[str] | None = None
 
+# "feature" block = the columns of the citydb.feature table
 class FeatureMetadata(BaseModel):
     objectid: str
     envelope: list[float] | None = None  # [minx, miny, minz, maxx, maxy, maxz]
     objectclass_id: int
+    identifier: str | None = None
+    identifier_codespace: str | None = None
+    lineage: str | None = None
+    last_modification_date: str | None = None
+    updating_person: str | None = None
+    reason_for_update: str | None = None
+    creation_date: str | None = None
+    termination_date: str | None = None
 
 
 class GeometryNode(BaseModel):
@@ -32,6 +41,7 @@ class GeometryNode(BaseModel):
     lod: int | None = None
     lod_name: str | None = None
     geometry_type: int | None = None  # citydb code of a fetched root (9 Solid, 8 MultiSurface, ...); null on children
+    objectclass_id: int | None = None  # CREATE: surface class tagged on this polygon in Blender (e.g. 709 WallSurface)
 
 class AppearanceProperties(BaseModel):
     objectid: str | None = None
@@ -39,6 +49,7 @@ class AppearanceProperties(BaseModel):
     objectclass_id: int | None = None
     image_uri: str | None = None
     mime_type: str | None = None
+    image_data: str | None = None  # CREATE only: a new picture from Blender, base64 (sent once per image)
     tex_image_id: int | None = None
     tex_wrap_mode: str | None = None
     tex_texture_type: str | None = None
@@ -82,6 +93,12 @@ class Topological(BaseModel):
     parent_objectid: str | None = None  # keeps the hierarchy reconstructable
     link: str | None = None
 
+# Spatial relation of the feature with a neighbouring feature, computed by PostGIS on fetch (not stored)
+class ObjectRelation(BaseModel):
+    relation: str                       # "touches" or "intersects"
+    type: str                           # the neighbour's class, e.g. "Building"
+    objectid: str                       # the neighbour
+
 # citydb.address, reached via property.val_address_id (0..* per feature)
 class Address(BaseModel):
     objectid: str | None = None
@@ -91,34 +108,47 @@ class Address(BaseModel):
     city: str | None = None
     country: str | None = None
 
+# One row of citydb.blender_log: a change pushed from Blender. On a push Blender sends one entry with its edit steps;
+# the server fills in time, operation and message itself.
+class LogEntry(BaseModel):
+    time: str | None = None
+    operation: str | None = None     # CREATE / UPDATE / REPLACE / DELETE
+    message: str | None = None
+    person: str | None = None
+    steps: list[str] = []            # Blender edit operators since the previous push, e.g. "Extrude and Move (0, 0, 20.5)"
+
+# "metadata" block = 3DCityDB's metadata schema (database_srs, objectclass, namespace, ade) + the feature's change log
 class Metadata(BaseModel):
-    identifier: str | None = None
-    identifier_codespace: str | None = None
-    last_modification_date: str | None = None
-    updating_person: str | None = None
-    reason_for_update: str | None = None
-    creation_date: str | None = None
-    termination_date: str | None = None
-    lineage: str | None = None
+    srid: int | None = None
+    srs_name: str | None = None
+    objectclass: str | None = None
+    is_toplevel: bool | None = None
+    namespace: str | None = None
+    ade: str | None = None           # name + version, only for ADE classes
+    log: list[LogEntry] = []
     versions: list[History] = []
 
+# Field order = JSON output order, grouped by block: conformance, identity, geometry, properties, relations, metadata
 class Feature(BaseModel):
+    conformsTo: list[str] = []
+    coordRefSys: str | list[str]        # list = compound CRS [horizontal, vertical]
     type: str = "Feature"
     featureType: str
     id: str
-    conformsTo: list[str] = []
-    coordRefSys: str
-    geometry: dict[str, Any] | None = None
     time: Time | None = None
     feature: FeatureMetadata
+    geometry: dict[str, Any] | None = None
     place: Place | None = None
-    topological: list[Topological] = []
-    properties: dict[str, Any] = {}
+    properties: dict[str, Any] | None = {}  # JSON-FG allows null; on UPDATE null = attributes not sent
     address: list[Address] = []
+    topological: list[Topological] = []
+    object_to_object: list[ObjectRelation] | None = None  # null = touches / intersects nothing (or not computed)
     metadata: Metadata | None = None
 
 class FeatureCollection(BaseModel):
     type: str = "FeatureCollection"
+    conformsTo: list[str] = []          # JSON-FG: only on the root object, not on each feature
+    coordRefSys: str | list[str] | None = None  # one CRS for all features (place coordinates)
     features: list[Feature]
     numberReturned: int
     numberMatched: int

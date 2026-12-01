@@ -1,0 +1,63 @@
+# Runs the 3DCityDB database + the FastAPI backend together.
+#
+#   docker compose up -d --build        # start db + api
+#   docker compose --profile tools run --rm citydb-tool import citygml /data/<file>.gml
+#                                       # import CityGML from ./data into the db
+#   docker compose down                 # stop (data is kept in the volume)
+#   docker compose down -v              # stop AND delete the database
+#
+# Settings below can be overridden in a .env file next to this file
+# (e.g. CITYDB_SRID=3946).
+
+services:
+  db:
+    image: 3dcitydb/3dcitydb-pg:latest
+    platform: linux/amd64             # image is Intel-only; runs emulated on Apple Silicon
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeMe}
+      POSTGRES_DB: ${POSTGRES_DB:-citydb}
+      SRID: ${CITYDB_SRID:-3946}
+    ports:
+      - "${DB_PORT:-5432}:5432"         # host:container, for pgAdmin / citydb-tool from the host
+    volumes:
+      - citydb_data:/var/lib/postgresql   # PG18+ layout: data goes in /var/lib/postgresql/18/docker
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  api:
+    build: ./backend
+    environment:
+      # "db" is the service name above; inside the compose network it resolves to the db container
+      DB_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-changeMe}@db:5432/${POSTGRES_DB:-citydb}
+      # height system for a 2D database CRS: 3946 (Lyon) has no z, its heights are NGF-IGN69 (EPSG:5720).
+      # For a 3D CRS (e.g. 6697 Akishima) set VERTICAL_SRID= (empty) in .env.
+      VERTICAL_SRID: ${VERTICAL_SRID-5720}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Only started on demand (profile "tools"), not by `docker compose up`.
+  citydb-tool:
+    image: 3dcitydb/citydb-tool:latest
+    platform: linux/amd64
+    profiles: ["tools"]
+    environment:
+      CITYDB_HOST: db
+      CITYDB_PORT: 5432
+      CITYDB_NAME: ${POSTGRES_DB:-citydb}
+      CITYDB_USERNAME: ${POSTGRES_USER:-postgres}
+      CITYDB_PASSWORD: ${POSTGRES_PASSWORD:-changeMe}
+    volumes:
+      - ./data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  citydb_data:

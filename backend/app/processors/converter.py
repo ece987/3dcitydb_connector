@@ -8,11 +8,12 @@ from pyproj import Transformer
 def _to_wgs84(srid: int) -> Transformer:
     return Transformer.from_crs(f"EPSG:{srid}", "EPSG:4326", always_xy=True)
 
+# the parts of a geometry in geometryIndex order: polygons, or lines/points for curves and point sets
 def polygons_of(geometry: dict) -> list:
-    
+
     if geometry["type"] == "GeometryCollection":
         return [g["coordinates"] for g in geometry["geometries"] if g["type"] == "Polygon"]
-    if geometry["type"] == "MultiPolygon":
+    if geometry["type"] in ("MultiPolygon", "MultiLineString", "MultiPoint"):
         return geometry["coordinates"]
     if geometry["type"] == "Polygon":
         return [geometry["coordinates"]]
@@ -27,30 +28,21 @@ def merge_geometry_tree(properties: dict, rings: list) -> dict:
         merged["children"] = [merge_geometry_tree(child, rings) for child in properties["children"]]
     return merged
 
+# transforms every point however deeply it's nested, so it works for points, lines and polygons alike
+def _transform(coords: list, transformer: Transformer) -> list:
+    if isinstance(coords[0], (int, float)):
+        return list(transformer.transform(coords[0], coords[1])) + list(coords[2:])
+    return [_transform(c, transformer) for c in coords]
+
+# JSON-FG needs every ring closed with >= 4 positions; a broken polygon in the source data
+# (e.g. a 2-point "ring") is left out of the JSON-FG coordinates. It stays in place.geometries with its objectId.
+def valid_polygons(polygons: list) -> list:
+    return [p for p in polygons if all(len(ring) >= 4 for ring in p)]
+
 def geometry_to_wgs84(geometry: dict, srid: int) -> dict:
-    transformer = _to_wgs84(srid)
-    polygons = [
-        [
-            [list(transformer.transform(pt[0], pt[1])) + list(pt[2:]) for pt in ring]
-            for ring in polygon
-        ]
-        for polygon in polygons_of(geometry)
-    ]
-    return {"type": "MultiPolygon", "coordinates": polygons}
-
-def geojson_to_fgjson(geometry: dict, crs: str) -> dict:
-    result = {"type": geometry["type"], "coordRefSys": crs}
-    if geometry["type"] == "GeometryCollection":
-        result["geometries"] = geometry["geometries"]
-    else:
-        result["coordinates"] = geometry["coordinates"]
-    return result
-
-def fgjson_to_geojson(place: dict) -> dict:
-    return {
-        "type": place["type"],
-        "coordinates": place["coordinates"]   # strip coordRefSys back out
-    }
+    if geometry["type"] in ("GeometryCollection", "MultiPolygon"):
+        geometry = {"type": "MultiPolygon", "coordinates": valid_polygons(polygons_of(geometry))}
+    return {"type": geometry["type"], "coordinates": _transform(geometry["coordinates"], _to_wgs84(srid))}
 
 def _collect_polygon_coordinates(node: dict) -> list:
     polygons = []
@@ -59,10 +51,3 @@ def _collect_polygon_coordinates(node: dict) -> list:
     for child in node.get("children") or []:
         polygons.extend(_collect_polygon_coordinates(child))
     return polygons
-
-def place_to_geojson(place: dict) -> dict:
-    polygons = []
-    for geometry in place["geometries"]:
-        polygons.extend(_collect_polygon_coordinates(geometry))
-    return {"type": "MultiPolygon", "coordinates": polygons}
-

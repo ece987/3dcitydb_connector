@@ -22,5 +22,9 @@ async def get_srid() -> int:
             _srid = await conn.fetchval("SELECT srid FROM citydb.database_srs")
     return _srid
 
-def crs_uri(srid: int) -> str:
-    return f"https://www.opengis.net/def/crs/EPSG/0/{srid}"
+### A 2D CRS with z values reads as x, y, m to JSON-FG; a compound CRS (array) says the z is a height
+def crs_uri(srid: int) -> str | list[str]:
+    uri = f"https://www.opengis.net/def/crs/EPSG/0/{srid}"
+    if settings.vertical_srid:
+        return [uri, f"https://www.opengis.net/def/crs/EPSG/0/{settings.vertical_srid}"]
+    return uri
