@@ -48,6 +48,7 @@ def _build_place(geometry_rows: list) -> dict | None:
         # root becomes a JSON-FG geometry; the citydb code is kept so push writes the same type back
         tree["geometry_type"] = tree.get("type")
         tree["type"] = GEOMETRY_TYPE.get(tree["geometry_type"])
+        tree["stored_type"] = geo_row.get("stored_type") or tree["geometry_type"]  # what an UPDATE has to fit
         tree["coordinates"] = _root_coordinates(tree)
         # appearance rows are keyed by ring objectid - hang each one on its polygon
         by_objectid = {}

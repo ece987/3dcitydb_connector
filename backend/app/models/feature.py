@@ -35,13 +35,17 @@ class GeometryNode(BaseModel):
     type: int | str
     objectid: str | None = Field(default=None, alias="objectId")
     geometryIndex: int | None = None
+    split_from: str | None = None  # UPDATE: new face made from this stored polygon (extrude, subdivide): joins its surface
     coordinates: list | None = None  # a polygon on leaves; on a fetched root, nested by its JSON-FG type
     appearance: list["AppearanceProperties"] | None = None
     children: list["GeometryNode"] | None = None
     lod: int | None = None
     lod_name: str | None = None
     geometry_type: int | None = None  # citydb code of a fetched root (9 Solid, 8 MultiSurface, ...); null on children
+    stored_type: int | None = None  # fetched root: citydb code of the feature's own geometry at this LOD (UPDATE keeps it)
     objectclass_id: int | None = None  # CREATE: surface class tagged on this polygon in Blender (e.g. 709 WallSurface)
+    attributes: dict[str, str] | None = None  # CREATE / REPLACE: attributes for that surface (e.g. ifcGlobalId)
+    lineage: str | None = None  # CREATE / REPLACE, root only: where this LOD comes from, stored on its surfaces
 
 class AppearanceProperties(BaseModel):
     objectid: str | None = None

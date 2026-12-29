@@ -11,7 +11,8 @@ from ..utils import api_client
 from mathutils import Vector
 from .fetch import remove_feature_objects, log_lines, picked_point
 from ..object_classes import OBJECT_CLASSES
-from ..properties import CLASS_NAME
+from ..properties import CLASS_NAME, face_class_items
+from .ifc import IFC_ATTRIBUTES
 
 ### Blender -> real coordinates ###
 # matrix_world @ v.co = vertex in scene space (includes moving/rotating/scaling the object),
@@ -103,13 +104,38 @@ def _skipped_checks(scene):
     return f"You skipped {' and '.join(skipped)}. " if skipped else ""
 
 
-# Button click on Create / Update: warn first when a Confirm button was skipped, otherwise push right away
+# Faces that will belong to no boundary surface, as text for the same popup ("" = none). Allowed, a feature doesn't
+# need surfaces, but the user should know. New faces made from a stored face (extrude, subdivide) carry its id: they
+# join that face's surface, so on Update only faces without an id count.
+def _untagged_note(context, update):
+    obj, props = context.active_object, context.scene.citydb
+    if obj is None or obj.type != "MESH" or len(face_class_items(props, context)) < 2:  # e.g. LandUse has no surfaces
+        return ""
+    was_editing = obj.mode == "EDIT"
+    if was_editing:
+        bpy.ops.object.mode_set(mode="OBJECT")  # face attributes can only be read outside Edit Mode
+    classes = _face_classes(obj) or [0] * len(obj.data.polygons)
+    ids = obj.data.attributes.get("polygon_objectid") if update else None
+    n = sum(1 for i, c in enumerate(classes) if not c and not (ids and ids.data[i].value))
+    if was_editing:
+        bpy.ops.object.mode_set(mode="EDIT")
+    if not n:
+        return ""
+    if update:
+        return (f"{n} new face(s) have no surface type: they are saved in the feature's geometry only, "
+                "and may not appear when you fetch it again. To avoid this, use Tag Faces first. ")
+    return (f"{n} of {len(classes)} faces have no surface type (wall, roof, ...): they are saved as geometry only, "
+            "so no Related Features are made for them. To add surfaces, use Tag Faces first. ")
+
+
+# Button click on Create / Update: inform first when a Confirm button was skipped or faces are untagged,
+# otherwise push right away
 def _invoke_with_check(operator, context, event, title):
-    skipped = _skipped_checks(context.scene)
-    if not skipped:
+    notes = _skipped_checks(context.scene) + _untagged_note(context, title.startswith("Update"))
+    if not notes:
         return operator.execute(context)
     return context.window_manager.invoke_confirm(
-        operator, event, title=title, confirm_text=title.split()[0], icon="WARNING", message=f"{skipped}Push anyway?")
+        operator, event, title=title, confirm_text=title.split()[0], icon="WARNING", message=f"{notes}Push anyway?")
 
 
 # New pictures are in the database now (the server answers image name -> tex_image_id): tag the images with
@@ -187,7 +213,8 @@ class CITYDB_OT_add_feature(bpy.types.Operator):
             return {"CANCELLED"}
 
         place = mesh_to_place(mesh, fid, geometry_type, lod=lod, face_textures=_face_textures(obj),
-                              face_classes=_face_classes(obj))  # tagged faces -> child surfaces
+                              face_classes=_face_classes(obj),  # tagged faces -> child surfaces
+                              face_attributes=_face_attributes(obj), lineage=obj.get("ifc_source"))
         data_file = combined_fgjson(place, properties, crs)
         data_file["id"] = data_file["feature"]["objectid"] = fid
         data_file["feature"]["envelope"] = envelope = feature_envelope(obj, context.scene)
@@ -258,6 +285,8 @@ def _move_to_point(context, obj, fid, point):
 
 # A mesh is a closed solid when every edge is shared by exactly two faces (bmesh: edge.is_manifold).
 def _is_closed(obj):
+    if obj.get("from_ifc"):  # Tag from IFC: every wall, window, ... is closed, but together they aren't one Solid
+        return False
     bm = bmesh.new()
     bm.from_mesh(obj.data)
     closed = len(bm.edges) > 0 and all(edge.is_manifold for edge in bm.edges)
@@ -292,6 +321,12 @@ class CITYDB_OT_tag_faces(bpy.types.Operator):
 def _face_classes(obj):
     attr = obj.data.attributes.get("citydb_class")
     return [d.value for d in attr.data] if attr else None
+
+
+# Per face the IFC element it comes from, e.g. {"ifcGlobalId": ..., "ifcClass": "IfcWall", "ifcName": ...}; None = not from IFC
+def _face_attributes(obj):
+    layers = [(key, obj.data.attributes[key].data) for key in IFC_ATTRIBUTES if key in obj.data.attributes]
+    return [{key: data[i].value.decode() for key, data in layers} for i in range(len(obj.data.polygons))] if layers else None
 
 
 ### ASSIGNING PROPERTIES ###
@@ -359,7 +394,8 @@ class CITYDB_OT_replace_feature(bpy.types.Operator):
 
         geometry_type = 9 if _is_closed(obj) else 8   # the new shape decides: closed -> Solid, else MultiSurface
         place = mesh_to_place(mesh, feature_id, geometry_type, lod=lod, face_textures=_face_textures(obj),
-                              face_classes=_face_classes(obj))  # tagged faces -> this LOD's surfaces are made again
+                              face_classes=_face_classes(obj),  # tagged faces -> this LOD's surfaces are made again
+                              face_attributes=_face_attributes(obj), lineage=obj.get("ifc_source"))
         data_file = combined_fgjson(place, properties, crs)
         data_file["id"] = data_file["feature"]["objectid"] = feature_id
         data_file["feature"]["envelope"] = envelope = feature_envelope(obj, context.scene)
@@ -428,6 +464,7 @@ class CITYDB_OT_update_feature(bpy.types.Operator):
         if face_ids is not None and len(face_ids) != len(mesh["faces"]):
             self.report({"ERROR"}, f"Face ids ({len(face_ids)}) don't match faces ({len(mesh['faces'])}).")
             return {"CANCELLED"}
+        # whether the mesh still fits the stored type (a Solid must stay closed) is checked by the server: it knows the holes
         properties = bpy.context.scene.citydb
 
         # coordinates must go back in the CRS they came from; the server rejects any other

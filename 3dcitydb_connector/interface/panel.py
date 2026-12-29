@@ -96,6 +96,9 @@ class CITYDB_PT_main_panel(bpy.types.Panel):
         row = layout.row(align=True)
         row.prop(props, "face_class", text="Surface")
         row.operator("citydb.tag_faces", text="Tag Faces", icon="FACESEL")
+        bim = getattr(context.scene, "BIMProperties", None)  # Bonsai's scene settings; None without Bonsai
+        if bim and bim.ifc_file:  # only while an IFC project is open
+            layout.operator("citydb.tag_from_ifc", text="Tag from IFC", icon="HOME")  # classes from its elements
         row = layout.row(align=True)
         row.prop(props, "create_lod", text="New LOD")  # LOD the new geometry is stored as
         row.operator("citydb.pick_bbox", text="", icon="WORLD").mode = "POINT"  # click where it goes

@@ -9,6 +9,7 @@ from bpy.app.handlers import persistent
 from ..utils import api_client
 from ..processors.converters import fgjson_to_mesh, crs_to_text
 from ..processors.appearance import apply_textures
+from .validate import open_edges, TYPE_RULE
 
 
 class CITYDB_OT_connect(bpy.types.Operator):
@@ -240,6 +241,7 @@ class CITYDB_OT_fetch_geometry(bpy.types.Operator):
                 parts = {None: geometry}
 
             lod_objects = {}
+            stored_types = {}
 
             for lod, part in parts.items():
                 mesh_data = fgjson_to_mesh(part, origin=feature_ref)
@@ -285,9 +287,12 @@ class CITYDB_OT_fetch_geometry(bpy.types.Operator):
                 obj["crs"] = props.crs
                 if lod is not None:
                     obj["lod"] = lod
-                # root type code (9 Solid, 8 MultiSurface, ...) so push writes the same type back
+                # type code stored in the database (9 Solid, 8 MultiSurface, ...): UPDATE keeps it
                 if part.get("geometries"):
-                    obj["geometry_type"] = part["geometries"][0].get("geometry_type")
+                    root = part["geometries"][0]
+                    obj["geometry_type"] = root.get("stored_type") or root.get("geometry_type")
+                    obj["open_edges"] = len(open_edges(mesh))  # Confirm Geometry compares with this
+                    stored_types[lod] = obj["geometry_type"]
                 context.collection.objects.link(obj)
                 lod_objects[lod] = obj
 
@@ -305,6 +310,9 @@ class CITYDB_OT_fetch_geometry(bpy.types.Operator):
                 context.view_layer.objects.active = lod_objects[shown]
 
         label = feature_id if feature_id else f"{len(features)} features"
+        if len(features) == 1 and features[0].get("place"):  # tell the user what an Update has to fit
+            label += " | " + " | ".join(f"LOD {lod}: {TYPE_RULE.get(code, f'type {code}')}"
+                                        for lod, code in sorted(stored_types.items()))
         self.report({"INFO"}, f"Imported {label}")
         return {"FINISHED"}
 

@@ -1,7 +1,9 @@
 import base64
 import json
 import re
+from collections import Counter
 from datetime import date, datetime
+from itertools import product
 from app.database.connection import get_pool
 from app.models.collection import COLLECTIONS
 from typing import Any
@@ -196,6 +198,10 @@ FEATURE_SELECT = """
                         'properties', gd2.geometry_properties,
                         'lod',        p.val_lod,
                         'lod_name',   p.name,
+                        -- type of the feature's own geometry at this LOD: differs when its child surfaces are sent instead
+                        'stored_type', (SELECT (og.geometry_properties->>'type')::int FROM citydb.property op
+                                        JOIN citydb.geometry_data og ON og.id = op.val_geometry_id
+                                        WHERE op.feature_id = f.id AND op.val_lod = p.val_lod LIMIT 1),
                         'appearance', (
                             SELECT json_agg(json_build_object(
                                 'objectid',         m.key,
@@ -421,7 +427,7 @@ async def post_item(collection_id: str, objectid: str, root: dict, lod: int,
             await conn.execute("""UPDATE citydb.feature SET envelope = citydb_pkg.get_envelope(
                                       (SELECT ST_Collect(geometry) FROM citydb.geometry_data WHERE feature_id = $1))
                                   WHERE id = $1""", feature_id)
-            await _add_surfaces(conn, feature_id, objectid, _collect_leaves(root), lod, creation_date)
+            await _add_surfaces(conn, feature_id, objectid, _collect_leaves(root), lod, creation_date, lineage=root.get("lineage"))
 
             if properties:
                 await _update_attributes(conn, feature_id, properties)
@@ -432,8 +438,12 @@ async def post_item(collection_id: str, objectid: str, root: dict, lod: int,
 #   a WindowSurface / DoorSurface is linked to the wall / roof surface it touches by "fillingSurface"
 #   (to the feature itself if it touches none). The faces keep their polygon ids: the same polygons as in the solid.
 OPENINGS = (718, 719)  # DoorSurface, WindowSurface
+# parts of a building that are objects of their own, not surfaces (class -> link name): each connected piece = one object
+BUILDING_PARTS = {905: "buildingInstallation", 903: "buildingConstructiveElement"}
 
-async def _add_surfaces(conn, feature_id: int, objectid: str, leaves: list[dict], lod: int, timestamp):
+# textured (UPDATE): also link the faces' textures to the new surfaces, see _surfaces_textured
+async def _add_surfaces(conn, feature_id: int, objectid: str, leaves: list[dict], lod: int, timestamp, textured: bool = False,
+                        lineage: str | None = None):
     surfaces, count = [], {}  # surfaces: (child feature id, its corner points), for finding an opening's wall
     for patch in sorted(_patches(leaves), key=lambda p: p["class"] in OPENINGS):  # walls before their windows
         oc = patch["class"]
@@ -443,8 +453,11 @@ async def _add_surfaces(conn, feature_id: int, objectid: str, leaves: list[dict]
             child_oid = f"{objectid}_lod{lod}_{classname}_{count[oc]}"  # LOD in the name: other LODs may have surfaces too
             if not await conn.fetchval("SELECT 1 FROM citydb.feature WHERE objectid = $1", child_oid):
                 break
-        child_id = await conn.fetchval("""INSERT INTO citydb.feature (objectclass_id, objectid, creation_date, last_modification_date)
-                                          VALUES ($1, $2, $3, $3) RETURNING id""", oc, child_oid, timestamp)
+        child_id = await conn.fetchval("""INSERT INTO citydb.feature (objectclass_id, objectid, creation_date, last_modification_date, lineage)
+                                          VALUES ($1, $2, $3, $3, $4) RETURNING id""", oc, child_oid, timestamp, lineage)
+        for key, value in (patch["attributes"] or {}).items():  # e.g. the IFC element: generic attributes (3), String (5)
+            await conn.execute("""INSERT INTO citydb.property (feature_id, name, namespace_id, datatype_id, val_string)
+                                  VALUES ($1, $2, 3, 5, $3)""", child_id, key, value)
         wkt, props, _ = _build_geometry({"type": 8, "children": patch["leaves"]}, f"{child_oid}_lod{lod}", None)
         geometry_id = await conn.fetchval("""INSERT INTO citydb.geometry_data (geometry, geometry_properties, feature_id)
             VALUES (ST_GeomFromText($1, (SELECT srid FROM citydb.database_srs)), $2::jsonb, $3) RETURNING id""",
@@ -453,12 +466,16 @@ async def _add_surfaces(conn, feature_id: int, objectid: str, leaves: list[dict]
                               VALUES ($1, $2, 1, 11, $3, $4)""", child_id, f"lod{lod}MultiSurface", str(lod), geometry_id)
         await conn.execute("""UPDATE citydb.feature SET envelope = citydb_pkg.get_envelope(
                                   (SELECT geometry FROM citydb.geometry_data WHERE id = $2)) WHERE id = $1""", child_id, geometry_id)
+        if textured:
+            await _add_textures(conn, feature_id, objectid, geometry_id, patch["leaves"])
 
         parent, name, namespace = feature_id, "boundary", 1  # core
         if oc in OPENINGS:
             wall = next((sid for sid, points in surfaces if points & patch["points"]), None)
             if wall:
                 parent, name, namespace = wall, "fillingSurface", 8  # con
+        elif oc in BUILDING_PARTS:
+            name, namespace = BUILDING_PARTS[oc], 10  # bldg
         else:
             surfaces.append((child_id, patch["points"]))
         # FeatureProperty (10), relation type 1 = composition: deleting the parent deletes the child
@@ -473,9 +490,11 @@ def _patches(leaves: list[dict]) -> list[dict]:
         if not leaf.get("objectclass_id"):
             continue
         patch = {"class": leaf["objectclass_id"], "leaves": [leaf], "points": {tuple(p) for p in leaf["coordinates"][0]},
-                 "normal": _normal(leaf["coordinates"][0])}
+                 "normal": _normal(leaf["coordinates"][0]), "attributes": leaf.get("attributes")}
         for other in [p for p in patches if p["class"] == patch["class"] and p["points"] & patch["points"]
-                      and sum(a * b for a, b in zip(p["normal"], patch["normal"])) > 0.999]:
+                      and p["attributes"] == patch["attributes"]  # two IFC walls side by side stay two surfaces
+                      and (p["class"] in BUILDING_PARTS  # an ornament is one object, whatever way its faces point
+                           or sum(a * b for a, b in zip(p["normal"], patch["normal"])) > 0.999)]:
             patch["leaves"] = other["leaves"] + patch["leaves"]
             patch["points"] |= other["points"]
             patches.remove(other)
@@ -564,10 +583,15 @@ async def put_item(collection_id: str, objectid: str, root: dict, lod: int,
             if not rows or any(leaf.get("objectclass_id") for leaf in _collect_leaves(root)):
                 old = await conn.fetch("""SELECT DISTINCT l.val_feature_id FROM citydb.property l
                     JOIN citydb.property g ON g.feature_id = l.val_feature_id AND g.val_lod = $2 AND g.val_geometry_id IS NOT NULL
-                    WHERE l.feature_id = $1 AND l.name = 'boundary' AND l.val_relation_type = 1""", feature_id, str(lod))
+                    JOIN citydb.feature c ON c.id = l.val_feature_id
+                    WHERE l.feature_id = $1 AND l.val_relation_type = 1
+                      -- installations / columns: only the ones made from tags (named like this), not imported ones
+                      AND (l.name = 'boundary' OR (l.name = ANY($3) AND starts_with(c.objectid, $4)))""",
+                    feature_id, str(lod), list(BUILDING_PARTS.values()), f"{objectid}_lod{lod}_")
                 for row in old:
                     await conn.execute("SELECT citydb_pkg.delete_feature($1::bigint)", row["val_feature_id"])
-                await _add_surfaces(conn, feature_id, objectid, _collect_leaves(root), lod, last_modification_date)
+                await _add_surfaces(conn, feature_id, objectid, _collect_leaves(root), lod, last_modification_date,
+                                    lineage=root.get("lineage"))
             if properties is not None:  # None = the panel shows another feature's attributes
                 await _update_attributes(conn, feature_id, properties)
     return textures
@@ -633,6 +657,29 @@ def _build_geometry(root: dict, root_objectid: str | None, shell_objectid: str |
     wkt = f"{kind} ({', '.join(polygons)})"
     return wkt, {"type": root.get("type"), "objectId": root_objectid, "children": children}, final
 
+# Corners at most ~1 mm apart count as one: coordinates shift slightly on their way through Blender (32-bit floats)
+def _corner(point: list, corners: dict) -> tuple:
+    cell = tuple(round(c * 1000) for c in point[:3])
+    near = (tuple(c + s for c, s in zip(cell, step)) for step in product((0, -1, 1), repeat=3))
+    return next((c for c in near if c in corners), None) or corners.setdefault(cell, cell)
+
+# UPDATE keeps the stored geometry type, so the edited polygons must still fit it; otherwise the update is refused.
+def _check_type(type_code: int, polygons: list) -> None:
+    if type_code == 9:  # Solid: closed = every edge is shared, i.e. used an even number of times
+        uses, corners = Counter(), {}
+        for ring in (ring for polygon in polygons for ring in polygon):
+            points = [_corner(p, corners) for p in ring]
+            uses.update(frozenset(edge) for edge in zip(points, points[1:]) if edge[0] != edge[1])
+        open_edges = sum(1 for n in uses.values() if n % 2)
+        if open_edges:
+            raise HTTPException(400, f"Stored as a Solid, but the edited geometry is not closed ({open_edges} open edges): "
+                                     "close the gaps, or use Replace to store it as a MultiSurface.")
+    elif type_code == 7:  # TriangulatedSurface: 3 corners + the closing point, no holes
+        if any(len(polygon) != 1 or len(polygon[0]) != 4 for polygon in polygons):
+            raise HTTPException(400, "Stored as a TIN, but the edited geometry has faces that are not triangles: triangulate them.")
+    elif type_code not in (6, 8):  # Polygon, CompositeSolid, MultiSolid, ...: _build_geometry can't write them back
+        raise HTTPException(400, f"UPDATE can't preserve the stored geometry type (code {type_code}).")
+
 # Appearance after an UPDATE. surface_data_mapping keys every texture/colour by polygon objectId.
 #  - colours and textures of polygons that no longer exist are removed
 #  - if Blender sent textures (per face: image id + current UVs), each image's texture_mapping is rebuilt from them:
@@ -667,12 +714,27 @@ async def _update_appearance(conn, gd_id: int, leaves: list[dict], final: dict):
                            json.dumps(mapping), gd_id, row["surface_data_id"])
     return {row["tex_image_id"] for row in rows}  # the images handled here; patch_item adds the others
 
+# New pictures from Blender -> tex_image, each stored once. The faces using it get its id, so the same picture can be
+# linked to several geometries (the solid and the wall surfaces) without storing it again.
+async def _store_new_images(conn, leaves: list[dict]) -> dict:
+    entries = [a for leaf in leaves for a in leaf.get("appearance") or [] if a.get("tex_image_id") is None]
+    new_ids = {}
+    for a in entries:
+        if a.get("image_data") and a.get("image_uri") not in new_ids:  # the file comes with only one of its faces
+            new_ids[a["image_uri"]] = await conn.fetchval(
+                "INSERT INTO citydb.tex_image (image_uri, image_data, mime_type) VALUES ($1, $2, $3) RETURNING id",
+                a["image_uri"], base64.b64decode(a["image_data"]), a.get("mime_type"))
+    for a in entries:
+        a["tex_image_id"] = new_ids.get(a.get("image_uri"))
+    return new_ids
+
 # Textures of a NEW feature (CREATE), written like 3DCityDB's importer does:
 #   appearance (one per feature, linked by an "appearance" property) -> per image: surface_data (ParameterizedTexture)
 #   -> tex_image (reused if the image came from the database, otherwise stored from the base64 sent by Blender)
 #   -> surface_data_mapping with the UVs of every face using that image.
 # Drawback (proof of concept): new images travel inside the JSON payload, which grows by ~1.3x the image size.
 async def _add_textures(conn, feature_id: int, objectid: str, geometry_id: int, leaves: list[dict]):
+    new_ids = await _store_new_images(conn, leaves)  # image_uri -> tex_image_id; Blender tags its images with them
     images = {}  # one entry per image: its id or the new file, and the UVs of the faces using it
     for leaf in leaves:
         for a in leaf.get("appearance") or []:
@@ -680,9 +742,7 @@ async def _add_textures(conn, feature_id: int, objectid: str, geometry_id: int, 
             if key is None or not a.get("texture_mapping"):
                 continue
             image = images.setdefault(key, {**a, "mapping": {}})
-            image["image_data"] = image.get("image_data") or a.get("image_data")  # sent with only one of its faces
             image["mapping"][leaf.get("objectid") or leaf.get("objectId")] = a["texture_mapping"][:1]
-    new_ids = {}  # image_uri -> tex_image_id of every picture stored now; Blender tags its images with them
     if not images:
         return new_ids
 
@@ -696,13 +756,8 @@ async def _add_textures(conn, feature_id: int, objectid: str, geometry_id: int, 
                               VALUES ($1, 'appearance', 1, 9, $2)""", feature_id, appearance_id)
     for key, image in images.items():
         tex_image_id = image.get("tex_image_id")
-        if tex_image_id is None:  # a new picture from Blender
-            if not image.get("image_data"):
-                raise HTTPException(400, f"Texture '{key}' was sent without its image data")
-            tex_image_id = await conn.fetchval("""INSERT INTO citydb.tex_image (image_uri, image_data, mime_type)
-                                                  VALUES ($1, $2, $3) RETURNING id""",
-                                               image.get("image_uri"), base64.b64decode(image["image_data"]), image.get("mime_type"))
-            new_ids[key] = tex_image_id
+        if tex_image_id is None:
+            raise HTTPException(400, f"Texture '{key}' was sent without its image data")
         surface_data_id = await conn.fetchval("""
             SELECT sd.id FROM citydb.appear_to_surface_data a JOIN citydb.surface_data sd ON sd.id = a.surface_data_id
             WHERE a.appearance_id = $1 AND sd.tex_image_id = $2""", appearance_id, tex_image_id)
@@ -717,6 +772,21 @@ async def _add_textures(conn, feature_id: int, objectid: str, geometry_id: int, 
                               VALUES ($1, $2, $3::jsonb)""", surface_data_id, geometry_id, json.dumps(image["mapping"]))
     return new_ids
 
+# the same faces, without the appearance entries whose image is already taken care of
+def _without_images(leaves: list[dict], handled: set) -> list[dict]:
+    return [{**leaf, "appearance": [a for a in leaf.get("appearance") or [] if a.get("tex_image_id") not in handled]}
+            for leaf in leaves]
+
+# Do the child surfaces hold the textures at this LOD (Lyon)? Then a fetch shows them instead of the feature's own
+# geometry, so new images must be linked to them too. If not (e.g. a feature made with Create, where maybe only some
+# faces are tagged), they must stay untextured: otherwise a fetch would show only the tagged faces.
+async def _surfaces_textured(conn, feature_id: int, lod: str) -> bool:
+    return await conn.fetchval("""SELECT EXISTS (
+        SELECT 1 FROM citydb.property l
+        JOIN citydb.property g ON g.feature_id = l.val_feature_id AND g.val_lod = $2
+        JOIN citydb.surface_data_mapping m ON m.geometry_data_id = g.val_geometry_id
+        WHERE l.feature_id = $1)""", feature_id, lod)
+
 # Lyon / PLATEAU store each wall twice: in the building's solid and as a Wall/Roof/GroundSurface child feature,
 # sharing the polygon objectId. After an UPDATE, every child polygon with an updated objectId gets the new shape.
 # Child surfaces (wall, roof, ...) of this LOD after an UPDATE; they share polygon objectIds with the feature's geometry.
@@ -724,7 +794,9 @@ async def _add_textures(conn, feature_id: int, objectid: str, geometry_id: int, 
 # Returns the polygon ids that belong to a surface, or None if no surface shares any id (can't tell -> nothing touched).
 #   new pieces of a stored polygon (subdivide, extrude: "split_from") -> added to that polygon's surface
 #   UVs sent by Blender -> saved on the surface's textures, like the feature's own geometry
-async def _sync_child_surfaces(conn, feature_id: int, final: dict, lod: str, leaves: list[dict]) -> set[str] | None:
+#   images a surface didn't have yet (textured = True) -> linked to it too, otherwise a fetch wouldn't show them
+async def _sync_child_surfaces(conn, feature_id: int, objectid: str, final: dict, lod: str, leaves: list[dict],
+                               textured: bool) -> set[str] | None:
     rows = await conn.fetch("""
         SELECT gd.id, gd.feature_id, gd.geometry_properties
         FROM citydb.geometry_data gd
@@ -752,7 +824,9 @@ async def _sync_child_surfaces(conn, feature_id: int, final: dict, lod: str, lea
         wkt, new_props, _ = _build_geometry(root, props.get("objectId"), shell)
         await conn.execute("""UPDATE citydb.geometry_data SET geometry = ST_GeomFromText($1, (SELECT srid FROM citydb.database_srs)),
                               geometry_properties = $2::jsonb WHERE id = $3""", wkt, json.dumps(new_props), row["id"])
-        await _update_appearance(conn, row["id"], mine, {l["objectid"]: final[l["objectid"]] for l in mine})
+        handled = await _update_appearance(conn, row["id"], mine, {l["objectid"]: final[l["objectid"]] for l in mine})
+        if textured:
+            await _add_textures(conn, feature_id, objectid, row["id"], _without_images(mine, handled))
         await conn.execute("""UPDATE citydb.feature SET envelope = citydb_pkg.get_envelope(
                                   (SELECT ST_Collect(geometry) FROM citydb.geometry_data WHERE feature_id = $1)) WHERE id = $1""",
                            row["feature_id"])
@@ -893,7 +967,9 @@ async def patch_item(collection_id: str, objectid: str, root: dict, lod: str, en
                                      if c.get("geometryIndex") is not None and c["geometryIndex"] < len(polys)}
 
                 leaves = _collect_leaves(root)
-                textures = {}
+                textures = await _store_new_images(conn, leaves)
+                # without own geometry the surfaces are all there is, so they always take the textures
+                textured = not own or await _surfaces_textured(conn, feature_row["id"], lod)
                 if own:
                     geom_row = geom_rows[0]
                     # root (type 9) and shell (type 6) ids aren't known by Blender, so they're kept from the DB
@@ -901,21 +977,26 @@ async def patch_item(collection_id: str, objectid: str, root: dict, lod: str, en
                     root_objectid = old_props.get("objectId")
                     shell_objectid = next((c.get("objectId") for c in old_props.get("children", []) if c.get("type") == 6), None)
 
+                    # the type comes from the DB, not from Blender: a Solid with textured surfaces is fetched as MultiSurfaces
+                    root = {**root, "type": old_props.get("type")}
                     wkt, new_props, final = _build_geometry(root, root_objectid, shell_objectid, old_polygons)
+                    _check_type(root["type"], list(final.values()))
                     await conn.execute(update_geometry, wkt, json.dumps(new_props), geom_row["id"])
                     handled = await _update_appearance(conn, geom_row["id"], leaves, final)
                     # pictures this geometry didn't have yet (new from Blender, or another feature's image): added like CREATE
-                    new = [{**leaf, "appearance": [a for a in leaf.get("appearance") or [] if a.get("tex_image_id") not in handled]}
-                           for leaf in leaves]
-                    textures = await _add_textures(conn, feature_row["id"], objectid, geom_row["id"], new)
+                    await _add_textures(conn, feature_row["id"], objectid, geom_row["id"], _without_images(leaves, handled))
                 else:  # nothing of its own to write: only the child surfaces below get the new shape and UVs
                     _, _, final = _build_geometry(root, None, None, old_polygons)
-                covered = await _sync_child_surfaces(conn, feature_row["id"], final, lod, leaves)
+                covered = await _sync_child_surfaces(conn, feature_row["id"], objectid, final, lod, leaves, textured)
                 # faces added in Blender (joined from another model, extruded, ...) and tagged -> new surfaces, like CREATE
                 added = [{**leaf, "coordinates": final[leaf["objectid"]]} for leaf in leaves
                          if leaf.get("objectclass_id") and leaf["objectid"] not in (covered or set())]
+                if not own:  # no geometry of its own: an untagged new face has nowhere to go -> refuse instead of losing it
+                    untagged = sum(1 for leaf in leaves if leaf["objectid"] not in (covered or set()) and not leaf.get("objectclass_id"))
+                    if untagged:
+                        raise HTTPException(status_code=400, detail=f"{untagged} new face(s) have no surface type: tag them (Tag Faces) and update again.")
                 if added:
-                    await _add_surfaces(conn, feature_row["id"], objectid, added, lod, last_modification_date)
+                    await _add_surfaces(conn, feature_row["id"], objectid, added, lod, last_modification_date, textured)
 
                 # the geometry changed, so the envelope (bounding box) must follow. Computed from the feature's own
                 # geometry with 3DCityDB's get_envelope (same POLYGON Z format as the importer). Child surfaces are not

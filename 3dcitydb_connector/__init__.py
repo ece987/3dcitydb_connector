@@ -7,7 +7,7 @@ bl_info = {
 }
 
 from . import properties
-from .operators import fetch, push, validate
+from .operators import fetch, push, validate, ifc
 from .interface import panel
 
 
@@ -16,11 +16,13 @@ def register():
     fetch.register()
     push.register()
     validate.register()
+    ifc.register()
     panel.register()
 
 
 def unregister():
     panel.unregister()
+    ifc.unregister()
     validate.unregister()
     push.unregister()
     fetch.unregister()

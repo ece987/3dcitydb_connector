@@ -41,7 +41,8 @@ GEOMETRY_TYPE = {
 # face_classes: per face the surface class tagged in Blender (e.g. 709 WallSurface), 0 = none (CREATE)
 def mesh_to_place(mesh_data: dict, feature_id: str, geometry_type: int = 9,
                   face_objectids: list[str | None] | None = None, lod: int | None = None,
-                  face_textures: list | None = None, face_classes: list[int] | None = None) -> dict:
+                  face_textures: list | None = None, face_classes: list[int] | None = None,
+                  face_attributes: list[dict] | None = None, lineage: str | None = None) -> dict:
 
     vertices = mesh_data["vertices"]
     faces = mesh_data["faces"]
@@ -78,6 +79,8 @@ def mesh_to_place(mesh_data: dict, feature_id: str, geometry_type: int = 9,
             leaf["appearance"] = [{**texture, "texture_mapping": [uvs + [uvs[0]]]}]
         if face_classes and face_classes[i]:
             leaf["objectclass_id"] = face_classes[i]  # the server makes this face part of a child surface
+            if face_attributes:
+                leaf["attributes"] = face_attributes[i]  # ... and stores these on that surface
         leaves.append(leaf)
 
     # only a Solid wraps its polygons in a shell (6); surfaces hold them directly
@@ -87,6 +90,8 @@ def mesh_to_place(mesh_data: dict, feature_id: str, geometry_type: int = 9,
         root = {"type": geometry_type, "children": leaves}
     if lod is not None:
         root["lod"] = lod
+    if lineage:
+        root["lineage"] = lineage  # where this LOD comes from: stored on its surfaces
 
     # JSON-FG geometry for validators and other clients (the server reads "geometries"):
     # a Polyhedron is one shell of polygons, a MultiPolygon the polygons themselves.

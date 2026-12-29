@@ -1,32 +1,34 @@
 # 3DCityDB Connector
-This application is developed as a 3D authoring tool for 3DCityDB using Blender Software interface. It is aimed for citydb admins/developers to connect city database and apply geometrical modifications to features, such as creating a new geometry, updating or deleting an existing one.
-Although the semantic modification is partially possible, the application mainly developed to apply and write back the geometry changes to the database.
+This application is a 3D authoring tool for 3DCityDB that uses the Blender interface. It is aimed at citydb admins/developers who want to connect to a city database and apply geometrical modifications to features, such as creating a new geometry, updating or deleting an existing one.
+Although semantic modification is partially possible, the application is mainly developed to apply and write back the geometry changes to the database.
+
+## GETTING STARTED
+The application has three parts: **Blender add-on → API (backend) → 3DCityDB**. The add-on only talks to the API, and only the API connects to the database. So the database can run anywhere (your computer, Docker or a remote server), as long as the API can reach it.
+
+**You need:** Blender 4.2 or newer, Docker, and a 3DCityDB **v5** (PostgreSQL) with CityGML data. No database yet? Option B below starts one for you.
+
+1. Get the code: `git clone https://github.com/ece987/3dcitydb_connector.git`
+2. Start the API:
+   - you already have a 3DCityDB v5: **Option A**
+   - you don't: **Option B** (starts the database and the API together, then you import your CityGML file)
+3. Check that it works: open `http://localhost:8000/collections` in your browser.
+4. Install the add-on in Blender, enter `http://localhost:8000` as the server URL and click **Connect**.
+5. Choose a collection and fetch your first feature.
 
 ## CORE
-Main working principle is a simple client-server communication. The backend file developed to serve the bridge between the database and the client(Blender). FastAPI is used as a framework.
+The main working principle is a simple client-server communication. The backend serves as the bridge between the database and the client (Blender). FastAPI is used as the framework.
 <img src="assets/images/workflow2.png" width="900" height="240"> 
 
-## HOW TO INSTALL
-To be able to use this extenstion, the Blender software must be installed and open.
-1. Download the ZIP file from GitHub.
-2. Launch it inside the Blender add-on environment
-    ***Edit -> Preferences -> Add-ons -> Install from disk***
-
-    <img src="assets/images/image-1.png" width="700" height="400"> 
-
-3. After a succesfull installation, press N in the 3D view to see the application panel. If you don't see it, please re-start Blender.
-
 ## RUN THE BACKEND (DOCKER)
-**Prerequisites:** a 3DCityDB (PostgreSQL) instance must already be running and reachable — the backend image only contains the API, not the database itself.
+### Option A: API only (you already have a 3DCityDB)
+The 3DCityDB v5 instance must already be running and reachable: this option only starts the API, not the database.
 
-1. Create a `.env` file with your database connection string:
+1. Create a `.env` file in the `backend` folder with your database connection string:
     ```
     db_url=postgresql://user:pass@host:5432/citydb
     ```
     Note: if your citydb runs on your own machine (not in Docker), use `host.docker.internal` instead of `localhost`.
     If the database CRS is 2D (e.g. EPSG:3946), also add its height system, e.g. `VERTICAL_SRID=5720`. For a 3D CRS, leave it out.
-
-### Option A: Build from source
 2. Build and run the container:
     ```
     cd backend
@@ -34,19 +36,7 @@ To be able to use this extenstion, the Blender software must be installed and op
     docker run --env-file .env -p 8000:8000 citydb-backend
     ```
 
-### Option B: Pull the pre-built image
-The image is hosted privately on GitHub Container Registry. If you've been granted access:
-2. Log in with a GitHub Personal Access Token (`read:packages` scope):
-    ```
-    docker login ghcr.io -u <your-github-username>
-    ```
-3. Pull and run:
-    ```
-    docker pull ghcr.io/ece987/3dcitydb-backend:latest
-    docker run --env-file .env -p 8000:8000 ghcr.io/ece987/3dcitydb-backend:latest
-    ```
-
-### Option C: Database and API together (Docker Compose)
+### Option B: Database and API together (Docker Compose)
 Use this if you don't have a 3DCityDB yet. It needs no `db_url`; run it from the repository root.
 1. Create a `.env` file next to `docker-compose.yml`. Set the CRS before the first start (defaults: 3946 and 5720, for Lyon):
     ```
@@ -65,6 +55,16 @@ Use this if you don't have a 3DCityDB yet. It needs no `db_url`; run it from the
 
 Either way, the API is now available at `http://localhost:8000`.
 
+## INSTALL THE ADD-ON
+To be able to use this extension, Blender (4.2 or newer) must be installed and open.
+1. Download `3dcitydb_connector.zip` from the [Releases](https://github.com/ece987/3dcitydb_connector/releases) page.
+2. Launch it inside the Blender add-on environment
+    ***Edit -> Preferences -> Add-ons -> Install from disk***
+
+    <img src="assets/images/image-1.png" width="700" height="400"> 
+
+3. After a successful installation, press N in the 3D view to see the application panel. If you don't see it, please re-start Blender.
+
 ## HOW TO USE
 There are 2 ways to run this application:
 1. Local server: If the citydb is located on your local machine (via Docker), the "http://localhost:8000" should be entered as the server URL.
@@ -74,17 +74,26 @@ If the API runs on another computer, enter that computer's address as the server
 
 Click **Connect** after entering the server URL: the **Collection** dropdown then lists the collections of the database.
 
+## THE PANEL
+Press **N** in the 3D view and open the **3DCityDB** tab. The panel follows the order of work, from top to bottom:
+
+<img src="assets/images/add-on.png" width="300" alt="The 3DCityDB Connector panel">
+
+- **Server, Collection, Feature:** where to connect, which collection to use, and the id of the feature.
+- **Fetch:** loads one feature, or everything inside a **BBox**. The **LOD** buttons switch between the fetched levels of detail.
+- **Confirm Geometry / Confirm Properties:** check the mesh and the attributes before you send them.
+- **Surface, New LOD:** options for new geometry: tag faces as wall, roof, etc. and choose the LOD it is stored as.
+- **Create, Update, Replace, Delete:** write the change to the database.
+- **Feature Identity, Feature Properties, Related Features, Metadata:** open these to see the details of the fetched feature.
+
 ## GET 
 1. Enter Server URL
-2. Specifiy which collection to work with
+2. Specify which collection to work with
 3. Enter the objectid of the feature and fetch it to the scene.
 
 **How it works:** Blender sends a `GET` request and the API answers with one JSON-FG document holding the feature's geometry in all its LODs, its attributes and its metadata. Blender builds one object per LOD and shows the most detailed one; use the **LOD** buttons to switch. Texture images are downloaded separately and placed on the faces. Each face keeps its polygon id from the database, which Update needs later.
 
-<!-- TODO: READ image / gif -->
-
-
-<img src="assets/images/add-on.png" width="300"> 
+<img src="assets/images/fetch.gif" width="900" alt="Connect to the server and fetch a feature">
 
 ### Fetching an area
 Leave the Feature field empty to fetch everything inside an area:
@@ -95,11 +104,6 @@ Leave the Feature field empty to fetch everything inside an area:
 
 There is no limit on the number of features: the size of the download depends on the area you pick.
 **Recommended:** with textured data, keep the area to about **200 m × 200 m** (roughly 100 buildings). Measured on the Lyon dataset, 100 textured buildings are about 130 MB and take around 15 seconds. Untextured data is about 30 times smaller, so much larger areas are fine.
-
-
-The application currently supports GET operations only. But POST methods will be enabled and ready to use soon.
-
-**Update:** creating, updating, replacing and deleting features are now supported, as described below.
 
 ## CREATE, UPDATE, REPLACE, DELETE
 These operations write directly to the database, so keep a backup. Select the mesh object first. **Confirm Geometry** and **Confirm Properties** run a quick check before you send; if you skip them, Create, Update and Replace show a warning.
@@ -113,30 +117,37 @@ These operations write directly to the database, so keep a backup. Select the me
 
 **How it works:** Blender sends the mesh as JSON-FG with a `POST` request. A closed mesh is stored as a Solid, an open one as a MultiSurface. The API adds the feature with its geometry, attributes and textures (JPEG or PNG). Connected faces with the same tag that lie in the same plane become one surface feature (e.g. a WallSurface) of the new feature. If the id already exists, nothing is written.
 
-<!-- TODO: CREATE image / gif -->
+### Create from IFC
+Needs the [Bonsai](https://bonsaibim.org/) extension.
+1. Open the IFC project with Bonsai and select the elements (walls, windows, ...).
+2. Click **Tag from IFC**. It joins them into one new mesh; the IFC project stays unchanged.
+3. Choose **New LOD** and click **Create Feature** or **Replace Feature**.
+
+**How it works:** the IFC class of each element decides its CityGML class, e.g. `IfcWall` becomes a WallSurface. The IFC id, class and name are stored as attributes of the new surfaces.
 
 ### Update Feature
 Fetch a feature, edit its mesh, textures or attributes and click **Update Feature**. Only the LOD of the selected object is changed. Before updating, make sure the Collection field shows the feature's own collection.
 
 **How it works:** Blender sends the edited mesh with a `PATCH` request, together with the polygon ids of its faces. The API overwrites the stored geometry of this LOD in place, so polygons keep their ids and stay linked to their textures. Wall, roof and other surfaces that share these polygons are updated too. Other LODs stay as they are.
 
-<!-- TODO: UPDATE image / gif -->
-
 ### Replace Feature
 Replaces one LOD of a feature with the selected mesh. For a mesh that was not fetched, type the feature id in the Feature field and choose **New LOD**. Fetch any feature of the database first, so the mesh has a reference position.
 
 **How it works:** Blender sends the mesh with a `PUT` request. Unlike Update, the old polygons of this LOD and their textures are dropped and the new mesh takes their place, with new polygon ids. Other LODs and addresses stay. Surfaces (walls, roofs, ...) also stay, unless you tagged faces or this LOD was stored only on its surfaces; then the old surfaces of this LOD are removed, and new ones are made from the tags.
-
-<!-- TODO: REPLACE image / gif -->
 
 ### Delete Feature
 Select a fetched feature, or type its id in the Feature field, and click **Delete Feature**. The feature and its parts are deleted permanently.
 
 **How it works:** after you confirm, Blender sends a `DELETE` request and the API calls 3DCityDB's own delete function. It removes the feature with its geometry, attributes, textures and parts (e.g. its wall and roof surfaces). Features that are only associated with it are kept. Its objects also disappear from the Blender scene.
 
-<!-- TODO: DELETE image / gif -->
-
 ### Attributes and change log
 - **Feature Identity** and **Feature Properties** show the attributes of the fetched feature; edits are sent with the next Update or Replace.
 - **Metadata** shows the change log of the feature; **Download Log** saves it as a file.
 
+## LICENSE
+Copyright (C) 2026 Ece Ateşoğlu
+
+This project is licensed under the GNU General Public License v2.0 or later. See [LICENSE](LICENSE).
+
+If you use this work in research, please cite the thesis:
+> Ateşoğlu, E. (2026). *The potential of CRUD operations in the OGC API - Features standard as a 3D editing interface* [Master's thesis, Technical University of Munich].
