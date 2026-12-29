@@ -1,6 +1,5 @@
 # 3DCityDB Connector
-This application is a 3D authoring tool for 3DCityDB that uses the Blender interface. It is aimed at citydb admins/developers who want to connect to a city database and apply geometrical modifications to features, such as creating a new geometry, updating or deleting an existing one.
-Although semantic modification is partially possible, the application is mainly developed to apply and write back the geometry changes to the database.
+This application is a 3D authoring tool that uses the Blender interface to edit CityGML-based city models stored in 3DCityDB. It brings 3D editing to Web GIS: features are fetched, created, updated, replaced and deleted through a web API based on the **OGC API - Features** standard, with **JSON-FG** as the exchange format. It is aimed at 3DCityDB admins and developers who want to edit the geometry of features and write the changes back to the database; semantic changes are partially possible.
 
 ## GETTING STARTED
 The application has three parts: **Blender add-on → API (backend) → 3DCityDB**. The add-on only talks to the API, and only the API connects to the database. So the database can run anywhere (your computer, Docker or a remote server), as long as the API can reach it.
