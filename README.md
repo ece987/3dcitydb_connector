@@ -101,6 +101,8 @@ Leave the Feature field empty to fetch everything inside an area:
 3. Tick **All feature types** to get every standalone feature type in the area (buildings, bridges, terrain, ...), not only the selected collection.
 4. Click **Fetch Feature**. The features appear at their real positions relative to each other.
 
+<img src="assets/images/fetch_area.gif" width="900" alt="Pick an area on the map and fetch its buildings">
+
 There is no limit on the number of features: the size of the download depends on the area you pick.
 **Recommended:** with textured data, keep the area to about **200 m × 200 m** (roughly 100 buildings). Measured on the Lyon dataset, 100 textured buildings are about 130 MB and take around 15 seconds. Untextured data is about 30 times smaller, so much larger areas are fine.
 
