@@ -151,4 +151,4 @@ Copyright (C) 2026 Ece Ateşoğlu
 This project is licensed under the GNU General Public License v2.0 or later. See [LICENSE](LICENSE).
 
 If you use this work in research, please cite the thesis:
-> Ateşoğlu, E. (2026). *The potential of CRUD operations in the OGC API - Features standard as a 3D editing interface* [Master's thesis, Technical University of Munich].
+> Atesoglu, E. (2026). *The potential of CRUD operations in the OGC API - Features standard as a 3D editing interface* [Master's thesis, Technical University of Munich].
